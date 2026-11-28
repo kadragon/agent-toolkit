@@ -70,7 +70,7 @@ not a date or repo. The same friction in a later wave then reuses the open issue
 `refile_completed` files a recurrence when the earlier issue closed as completed. A match closed
 without completion comes back as `relation: "rejected"` in `incomplete[]`: the fix was declined,
 so report it and do not refile.
-Use the tag the fix needs (`[FIX]`, `[DOCS]`, `[HARNESS]`). Body sections:
+Use the tag the fix needs (`[FIX]`, `[DOC]`, `[HARNESS]`). Body sections:
 
 ```markdown
 Source: dispatch wave retrospect (<YYYY-MM-DD>)

@@ -156,8 +156,7 @@ must not move the worktree off the queue it was selected from.
 On `backlog`: `tasks.md` `status: open` h1 blocks, then `backlog.md` h2/h3 groups
 with open `- [ ]` items, skipping `[x]`/`[>]`/deferred/blocked items, items another
 `.worktrees/` run has claimed, and anything inside comments or code fences. On the issues backend:
-trusted open queue issues in triage order (see `references/queue-backend-contract.md` → *github backend*),
-skipping blocked, parked and claimed ones (a
+trusted open queue issues in triage order, skipping blocked, parked and claimed ones (a
 `.worktrees/*/tasks.md` `## Covers` ref, an open closing PR, an unpushed closing commit); a parent
 issue is one candidate whose items are its eligible sub-issues. **Read `warnings[]` every
 run** (on `backlog`, the candidate script's stderr): a claimed-skip line names each item another worktree holds, by line — relay it, and
@@ -193,9 +192,7 @@ every entry of `parked[]`: the item, its marker (`kind` and `payload`), and one 
 
 - **agent can clear** — the blocker is work this session can do, such as a check to run or a
   change no queue item covers. Say what the work is.
-- **needs you** — a decision, a credential or access, an external event, or a date. Say what.
-  A GitHub marker with `kind: "needs-decision"` always gets this label. Use its payload or issue
-  body for context.
+- **needs you** — a `needs-decision` marker, another decision, a credential or access, an external event, or a date. Say what.
 
 Label by the root blocker. An item `blocked by` another queue item inherits that item's label,
 followed down the chain: in an all-blocked stop the named item is itself parked, so it is never
