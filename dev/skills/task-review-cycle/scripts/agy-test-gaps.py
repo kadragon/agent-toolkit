@@ -14,6 +14,9 @@ from tempfile import NamedTemporaryFile
 
 MODEL = "claude-sonnet-5-5-medium"
 WINDOWS = {"3p-weekly": "weekly", "3p-5h": "5h"}
+QUOTA_TIMEOUT = 30
+REVIEW_TIMEOUT = 900
+SHUTDOWN_GRACE = 10
 CANDIDATE_FIELDS = ("code", "coverage", "setup", "expected")
 OUTCOMES = {"duplicate", "dismissed", "actionable", "adopted"}
 
@@ -25,7 +28,8 @@ def git(*args):
 def agy(prompt, timeout, *options):
     return subprocess.run(
         ["agy", "-p", prompt, "--output-format", "json", "--print-timeout", f"{timeout}s", *options],
-        capture_output=True, encoding="utf-8", timeout=timeout + 5,
+        stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+        timeout=timeout + SHUTDOWN_GRACE,
         env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
     )
 
@@ -84,8 +88,9 @@ and "expected" (the observable result). Return [] if there are no grounded gaps.
 
 def parse_candidates(response):
     response = response.strip()
-    if response.startswith("```json\n") and response.endswith("\n```"):
-        response = response[len("```json\n"):-len("\n```")]
+    lines = response.splitlines()
+    if len(lines) >= 2 and lines[0].lower() in {"```", "```json"} and lines[-1] == "```":
+        response = "\n".join(lines[1:-1])
     items = json.loads(response)
     if not isinstance(items, list) or len(items) > 3:
         raise ValueError("expected a list of at most three candidates")
@@ -131,17 +136,21 @@ def launch(directory, marker, base_ref, head_ref):
         return {"status": "already-attempted"}
 
     path = directory / f"{run_id}.json"
+    started = time.time()
     record = {"base": base, "head": head, "model": MODEL, "eligible": False,
-              "started_at": time.time(), "status": "pending"}
+              "started_at": started, "deadline": started + QUOTA_TIMEOUT + SHUTDOWN_GRACE,
+              "status": "pending"}
     write_record(path, record)
     try:
-        quota = quota_status(agy("/usage", 30))
+        quota = quota_status(agy("/usage", QUOTA_TIMEOUT))
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         quota = "quota-unavailable"
     if quota != "available":
         record["status"] = quota
     else:
-        record.update(eligible=True, eligible_at=time.time())
+        eligible_at = time.time()
+        record.update(eligible=True, eligible_at=eligible_at,
+                      deadline=eligible_at + REVIEW_TIMEOUT + SHUTDOWN_GRACE)
         write_record(path, record)
         try:
             root = Path(git("rev-parse", "--show-toplevel"))
@@ -150,7 +159,7 @@ def launch(directory, marker, base_ref, head_ref):
                 "allow": [f"command({command})" for command in commands],
                 "deny": ["write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"],
             }, "useG1Credits": False})
-            result = agy(review_prompt(base, head, merge_base, *commands), 900, "--model", MODEL,
+            result = agy(review_prompt(base, head, merge_base, *commands), REVIEW_TIMEOUT, "--model", MODEL,
                          "--mode", "plan", "--sandbox", "--add-dir", str(root),
                          "--settings", settings)
             envelope = json.loads(result.stdout) if result.returncode == 0 else {}
@@ -164,10 +173,18 @@ def launch(directory, marker, base_ref, head_ref):
     return {"status": record["status"], "path": str(path)}
 
 
+def run_status(record):
+    if record["status"] == "pending" and time.time() > record["deadline"]:
+        return "interrupted"
+    return record["status"]
+
+
 def collect(path):
     record = read_record(path)
-    status = record["status"]
+    status = run_status(record)
     if record["head"] != git("rev-parse", "HEAD"):
+        if status == "ok" and record["candidates"] and "outcomes" not in record:
+            path.with_suffix(".stale").touch()
         return {"status": "stale", "head": record["head"]}
     return {**record, "path": str(path)} if status == "ok" else {"status": status}
 
@@ -193,19 +210,24 @@ def record_outcomes(path):
 
 
 def pilot_report(directory):
-    eligible = [record for path in directory.glob("*.json") if (record := read_record(path))["eligible"]]
-    sample = sorted(eligible, key=lambda record: record["eligible_at"])[:5]
-    outcomes = [row["outcome"] for record in sample for row in record.get("outcomes", [])]
+    eligible = [(path, record) for path in directory.glob("*.json") if (record := read_record(path))["eligible"]]
+    sample = sorted(eligible, key=lambda entry: entry[1]["eligible_at"])[:5]
+    outcomes = [row["outcome"] for _, record in sample for row in record.get("outcomes", [])]
+    reviews = []
+    for path, record in sample:
+        status = run_status(record)
+        if "outcomes" not in record and path.with_suffix(".stale").exists():
+            status = "stale"
+        reviews.append({
+            "head": record["head"],
+            "status": status,
+            "adjudicated": "outcomes" in record or (status != "pending" and not record.get("candidates")),
+        })
     return {
         "eligible_reviews": len(sample),
         "new_actionable_gaps": outcomes.count("actionable") + outcomes.count("adopted"),
         "adopted_regression_tests": outcomes.count("adopted"),
-        "reviews": [
-            {"head": record["head"], "status": record["status"],
-             "adjudicated": "outcomes" in record
-             or (record["status"] != "pending" and not record.get("candidates"))}
-            for record in sample
-        ],
+        "reviews": reviews,
     }
 
 
@@ -246,7 +268,8 @@ def execute(args):
         return {"status": "no-run"}
     path = directory / f"{uuid.UUID(hex=run_id).hex}.json"
     if not path.exists():
-        return {"status": "pending"}
+        deadline = marker.stat().st_mtime + QUOTA_TIMEOUT + SHUTDOWN_GRACE
+        return {"status": "interrupted" if time.time() > deadline else "pending"}
     return collect(path) if args.action == "collect" else record_outcomes(path)
 
 

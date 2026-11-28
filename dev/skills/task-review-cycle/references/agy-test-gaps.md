@@ -23,7 +23,8 @@ The explicit model is `claude-sonnet-5-5-medium`, with paid credits disabled for
 A skip or failure consumes the attempt.
 The JSON record lives in the common Git directory under `agy-test-gaps/` and survives archive
 retirement. Its base, head, and model identify the raw candidates. On resume, collect the
-existing attempt without spending another.
+existing attempt without spending another. An approved contract replacement starts a fresh
+attempt and keeps the earlier run in the pilot ledger.
 
 ## Collect and adjudicate
 
@@ -64,5 +65,6 @@ python3 "$SKILL_DIR/scripts/agy-test-gaps.py" report
 
 Report the sample size, new actionable gaps and adopted tests for the first five eligible
 reviews in this repository's common Git directory. Failed eligible attempts remain in the
-denominator. Include any unresolved or stale results in the report and leave the pilot opt-in
-until the five eligible reviews have been assessed.
+denominator. An overdue pending run is reported as interrupted. A stale result is reported
+without counting its candidates. Leave the pilot opt-in until the five eligible reviews
+have been assessed.

@@ -54,19 +54,17 @@ class SonnetAdvisoryTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="agy fixture ")))
         self.git("init", "-q", "-b", "main")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
         config = self.root / "config.py"
         config.write_text('def retries(options):\n    return options.get("retries", 1)\n', encoding="utf-8")
         test = self.root / "test_config.py"
         test.write_text("from config import retries\n\ndef test_default():\n    assert retries({}) == 1\n",
                         encoding="utf-8")
         self.git("add", "config.py", "test_config.py")
-        self.git("commit", "-qm", "Baseline")
+        self.commit("-qm", "Baseline")
         self.base = self.git("rev-parse", "HEAD")
         config.write_text('def retries(options):\n    value = options.get("retries")\n'
                           '    return 1 if value is None else value\n', encoding="utf-8")
-        self.git("commit", "-qam", "Apply the default for explicit null")
+        self.commit("-qam", "Apply the default for explicit null")
         self.head = self.git("rev-parse", "HEAD")
         self.new_cycle()
         stub = self.root / "agy"
@@ -85,6 +83,11 @@ class SonnetAdvisoryTest(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, encoding="utf-8").strip()
+
+    def commit(self, *args):
+        self.git("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                 "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--no-verify", *args)
 
     def new_cycle(self):
         folder = Path(tempfile.mkdtemp(dir=self.root / ".git"))
@@ -173,12 +176,35 @@ class SonnetAdvisoryTest(unittest.TestCase):
         result = self.invoke("collect")
         self.assertEqual((result["base"], result["head"], result["model"]), (self.base, self.head, MODEL))
         self.assertEqual(result["candidates"], [CANDIDATE])
-        self.git("commit", "--allow-empty", "-qm", "Move the reviewed head")
+        self.commit("--allow-empty", "-qm", "Move the reviewed head")
         self.assertEqual(self.invoke("collect"), {"status": "stale", "head": self.head})
         self.head = self.git("rev-parse", "HEAD")
         self.assertEqual(self.launch()["status"], "already-attempted")
         self.assertEqual(len(self.calls()), 2)
         self.assertEqual(self.invoke("record", input='[]')["status"], "stale")
+        report = self.invoke("report")
+        self.assertEqual(report["reviews"][0]["status"], "stale")
+        self.assertEqual(report["new_actionable_gaps"], 0)
+
+    def test_review_accepts_plain_and_case_insensitive_json_fences(self):
+        for language in ("", "json", "JSON"):
+            self.new_cycle()
+            response = f"```{language}\r\n{json.dumps([CANDIDATE])}\r\n```"
+            envelope = json.dumps({"status": "SUCCESS", "response": response})
+            self.assertEqual(self.launch(AGY_STUB_REVIEW=envelope)["status"], "ok")
+            self.assertEqual(self.invoke("collect")["candidates"], [CANDIDATE])
+
+    def test_overdue_pending_run_stays_in_the_sample_as_interrupted(self):
+        path = Path(self.launch()["path"])
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record.pop("candidates")
+        record["status"] = "pending"
+        record["deadline"] = 0
+        path.write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(self.invoke("collect"), {"status": "interrupted"})
+        report = self.invoke("report")
+        self.assertEqual(report["eligible_reviews"], 1)
+        self.assertEqual(report["reviews"][0]["status"], "interrupted")
 
     def test_pilot_reports_only_the_first_five_eligible_cycles(self):
         self.launch(AGY_STUB_QUOTA=json.dumps(quota(weekly=0)))
