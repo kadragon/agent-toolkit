@@ -21,9 +21,11 @@ BINARY_HIT=$(git diff "${BASE_BRANCH}...HEAD" --numstat | cut -f1,2 | grep -m1 -
 MODE_OR_RENAME=$(git diff "${BASE_BRANCH}...HEAD" --summary | grep -E '^ (mode change|rename) ' | head -1 || true)
 # Read NUL-delimited paths so Git's display quoting never affects the match.
 SCRIPT_HIT=$(
-  while IFS= read -r -d '' SCRIPT_PATH; do
-    if [[ "$SCRIPT_PATH" =~ ^(dev|prod|guard|mods)/.*\.(sh|py|ps1|cjs|ts|tsx)$ ]]; then
-      printf '%s\n' "$SCRIPT_PATH"
+  # Match raw filename bytes even when they are invalid in the caller's locale.
+  LC_ALL=C
+  while IFS= read -r -d '' script_path; do
+    if [[ "$script_path" =~ ^(dev|prod|guard|mods)/.*\.(sh|py|ps1|cjs|ts|tsx)$ ]]; then
+      printf '%s\n' "$script_path"
       break
     fi
   done < <(git diff "${BASE_BRANCH}...HEAD" --name-only -z)
