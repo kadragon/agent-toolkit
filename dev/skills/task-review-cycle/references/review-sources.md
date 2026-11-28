@@ -62,6 +62,9 @@ cannot serve both: stopping it to close a breached agy would kill the codex chil
 exists to recover are gone. Neither is stopped by the cycle (SKILL.md Step 2); the split is what
 keeps that safe.
 
+When `AGY_TEST_GAPS=1`, also follow `agy-test-gaps.md` for the policy-gated Sonnet
+regression-test advisory.
+
 ```bash
 AGY_ALLOWED="<true only when the policy permits agy>"
 [[ "$AGY_ALLOWED" == true ]] || { echo '{"agy_review":"policy-excluded"}' >&2; exit 0; }
