@@ -199,7 +199,7 @@ import sys
 def draft(finding):
     security = finding.lower().startswith("[security]")
     prefix = "[FIX]" if security else "[HARNESS]"
-    summary = re.sub(r"^\[(?:harness|security)\]\s*", "", finding, flags=re.IGNORECASE)
+    summary = re.sub(r"^\[(?:harness|security)\]:?\s*", "", finding, flags=re.IGNORECASE)
     return {
         "key": "sweep:" + hashlib.sha256(finding.encode("utf-8")).hexdigest(),
         "title": (prefix + " " + summary)[:256],

@@ -682,10 +682,18 @@ def _parking_reason(issue: dict, kind: str) -> str:
     return match[1].strip() if match else ""
 
 
-def _candidate_order(candidate: dict) -> tuple[bool, bool, int, int]:
-    labels = {label.casefold() for label in candidate["labels"]}
+def _triage_rank(labels: set[str]) -> tuple[bool, int]:
     priority = min((PRIORITIES[label] for label in labels & PRIORITIES.keys()), default=PRIORITIES["p2"])
-    return "someday" in labels, "security" not in labels, priority, int(candidate["ref"][1:])
+    return "security" not in labels, priority
+
+
+def _candidate_order(number: int, labels: set[str],
+                     children: tuple[set[str], ...] = ()) -> tuple[bool, bool, int, int]:
+    active_children = [child for child in children if "someday" not in child]
+    someday = "someday" in labels or bool(children and not active_children)
+    ranked_children = children if someday else active_children
+    rank = min(_triage_rank(member) for member in (labels, *ranked_children))
+    return someday, *rank, number
 
 
 def default_branch(repo: str) -> str | None:
@@ -864,7 +872,7 @@ def github_list(req: dict, runner=gh_runner, max_pages: int = MAX_PAGES, *, rese
             return "blocked"
         return parking.get(n)
 
-    candidates: list[dict] = []
+    ranked_candidates: list[tuple[tuple[bool, bool, int, int], dict]] = []
     for n, issue in sorted(parents.items()):
         p = issue.get("parent")
         if truncated and p and p["repository"]["nameWithOwner"].lower() == slug and p["number"] not in seen:
@@ -877,7 +885,7 @@ def github_list(req: dict, runner=gh_runner, max_pages: int = MAX_PAGES, *, rese
         if not subs:
             entry.update(tag=_tag([issue["title"]]), items=[issue["title"]], item_refs=[f"#{n}"],
                          excluded=[], counts={"open": 1, "deferred": 0, "blocked": 0})
-            candidates.append(entry)
+            ranked_candidates.append((_candidate_order(n, label_sets[n]), entry))
             continue
         reasons = [(s, why_not(s)) for s in subs]
         unread = [ref(s) for s, why in reasons if why == "incomplete read"]
@@ -893,23 +901,24 @@ def github_list(req: dict, runner=gh_runner, max_pages: int = MAX_PAGES, *, rese
             titles = [s["title"] for s in eligible]
             entry.update(tag=_tag(titles), items=titles, item_refs=[ref(s) for s in eligible],
                          excluded=excluded, counts=counts)
-            candidates.append(entry)
+            child_labels = tuple(label_sets[s["number"]] for s in eligible)
+            ranked_candidates.append((_candidate_order(n, label_sets[n], child_labels), entry))
         elif any(e["reason"] != "claimed" for e in excluded):
             others = [e for e in excluded if e["reason"] != "claimed"]
             kinds = {e["reason"] for e in others}
             kind = "blocked"
             if kinds.issubset(PARKING_LABELS):
-                kind = "needs-decision" if kinds == {"needs-decision"} else "deferred"
+                kind = "needs-decision" if "needs-decision" in kinds else "deferred"
             parked.append({"ref": f"#{n}", "kind": kind, "payload": "no eligible sub-issue: "
                            + ", ".join(f"{e['ref']} {e['reason']}" for e in excluded)})
 
+    candidates = [entry for _, entry in sorted(ranked_candidates, key=lambda row: row[0])]
     if snapshot:
         for candidate in candidates:
             refs = sorted({candidate["ref"], *candidate["item_refs"]})
             bodies = [queued[int(ref[1:])].get("body") for ref in refs]
             candidate["body_digest"] = hashlib.sha256(json.dumps(bodies).encode("utf-8")).hexdigest()
 
-    candidates.sort(key=_candidate_order)
     if not req.get("full_scan"):
         candidates = candidates[:bc.FAST_PATH_CAP]
     if incomplete and not candidates:
@@ -1861,7 +1870,6 @@ def _post_items(owner: str, name: str, items: list[dict], runner, from_store: bo
 
 
 def github_create(req: dict, runner=gh_runner, *, legacy_import: bool = False) -> dict:
-    # Migration is an internal caller that preserves existing file-queue titles.
     items = _validate_items(req.get("items"), validate_triage=not legacy_import)
     with _queue_write_lock(req["repo"]):
         return _github_create(req, runner, github_slug(req["repo"]), items)
@@ -1963,7 +1971,6 @@ def _github_publish(req: dict, runner) -> dict:
     if not mine:
         return {"created": [], "incomplete": foreign, "pending": [i["key"] for i in other],
                 "pending_path": pending_path(req["repo"])}
-    # Drafts written before triage validation must remain publishable.
     out = _github_create(req, runner, (owner, name), _validate_items(mine, validate_triage=False), from_store=True)
     out["incomplete"] = out["incomplete"] + foreign
     out["pending"] = out["pending"] + [i["key"] for i in other]
@@ -2691,15 +2698,25 @@ def run_github_tests(tmp: str, git, write) -> None:
     triaged.extend([
         _fx_issue(40, "Standalone decision", labels=(QUEUE_LABEL, "deferred", "needs-decision"),
                   body="Deferred: the old reason\nNeeds decision: choose a rollout strategy"),
-        _fx_issue(41, "Decision group", subs=((42, "OPEN", "owner/repo", "Its child"),)),
+        _fx_issue(41, "Decision group",
+                  subs=((42, "OPEN", "owner/repo", "Its child"), (46, "OPEN", "owner/repo", "Deferred child"))),
         _fx_issue(42, "Its child", labels=(QUEUE_LABEL, "needs-decision"), parent=("owner/repo", 41)),
         _fx_issue(43, "Partly parked group", labels=(QUEUE_LABEL, "p0"),
                   subs=((44, "OPEN", "owner/repo", "Parked child"), (45, "OPEN", "owner/repo", "Ready child"))),
-        _fx_issue(44, "Parked child", labels=(QUEUE_LABEL, "needs-decision"), parent=("owner/repo", 43)),
+        _fx_issue(44, "Parked child", labels=(QUEUE_LABEL, "needs-decision", "security"), parent=("owner/repo", 43)),
         _fx_issue(45, "Ready child", parent=("owner/repo", 43)),
+        _fx_issue(46, "Deferred child", labels=(QUEUE_LABEL, "deferred"), parent=("owner/repo", 41)),
+        _fx_issue(47, "Security group", subs=((48, "OPEN", "owner/repo", "Security child"),)),
+        _fx_issue(48, "Security child", labels=(QUEUE_LABEL, "security", "p0"), parent=("owner/repo", 47)),
+        _fx_issue(49, "Tail group", subs=((50, "OPEN", "owner/repo", "Someday child"),)),
+        _fx_issue(50, "Someday child", labels=(QUEUE_LABEL, "someday", "p0"), parent=("owner/repo", 49)),
+        _fx_issue(51, "Mixed group", labels=(QUEUE_LABEL, "p3"),
+                  subs=((52, "OPEN", "owner/repo", "Regular child"), (53, "OPEN", "owner/repo", "Tail child"))),
+        _fx_issue(52, "Regular child", labels=(QUEUE_LABEL, "p3"), parent=("owner/repo", 51)),
+        _fx_issue(53, "Tail child", labels=(QUEUE_LABEL, "someday", "security", "p0"), parent=("owner/repo", 51)),
     ])
     triage_runner = _fake_gh({None: _fx_conn(triaged)})
-    order = ["#39", "#36", "#35", "#43", "#34", "#32", "#33", "#31", "#37", "#38"]
+    order = ["#47", "#39", "#36", "#35", "#43", "#34", "#32", "#33", "#31", "#51", "#37", "#49", "#38"]
     for full_scan in (False, True):
         ranked = github_list(dict(req, full_scan=full_scan, parked=True), triage_runner)
         expected = order if full_scan else order[:bc.FAST_PATH_CAP]
@@ -2709,8 +2726,9 @@ def run_github_tests(tmp: str, git, write) -> None:
         by_ref = {entry["ref"]: entry for entry in ranked["parked"]}
         _assert(by_ref["#40"] == {"ref": "#40", "kind": "needs-decision", "payload": "choose a rollout strategy"},
                 "needs-decision parks a standalone issue with its decision reason")
-        _assert(by_ref["#41"]["kind"] == "needs-decision" and by_ref["#42"]["kind"] == "needs-decision",
-                "a group with only decision-parked children is parked for a decision")
+        _assert(by_ref["#41"]["kind"] == "needs-decision" and by_ref["#42"]["kind"] == "needs-decision"
+                and by_ref["#46"]["kind"] == "deferred",
+                "a group with deferred and decision-parked children retains the needs-decision signal")
         if full_scan:
             group = next(candidate for candidate in ranked["candidates"] if candidate["ref"] == "#43")
             _assert(group["item_refs"] == ["#45"] and group["excluded"] == [{"ref": "#44", "reason": "needs-decision"}],

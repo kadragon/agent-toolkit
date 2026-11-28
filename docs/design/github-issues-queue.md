@@ -139,9 +139,12 @@ section. Selection behavior on that backend is unchanged.
   one issue, no parent.
 - **Order.** Place `someday` candidates after the regular queue. In each partition, select
   `security` first, then `p0` through `p3`, then ascending issue number. Unlabelled priority reads
-  as `p2`. If an existing issue has multiple priorities, the most urgent wins. A grouped
-  candidate takes its parent's rank. The fast path returns up to three from this order and
-  the full scan returns all. The file queue retains its existing heading order and markers.
+  as `p2`. If an existing issue has multiple priorities, the most urgent wins. An eligible
+  child can raise its group's security or priority rank. A group goes to the tail when its
+  parent or every eligible child is labelled `someday`. A `someday` child cannot promote a
+  group in the regular queue. Ties use the parent's number. The fast path returns up to
+  three from this order and the full scan returns all. The file queue retains its existing
+  heading order and markers.
 - **Blocked by** → GitHub issue dependencies (`addBlockedBy`; read via `blockedBy`). An issue
   with an open blocker is parked. A closed blocker unblocks with no edit, so *Blocked-marker sync*
   and `prune-backlog`'s orphaned-marker warning do not apply.
@@ -180,7 +183,7 @@ section. Selection behavior on that backend is unchanged.
 
 - Writers call `create`; on `edit_file` they follow the existing backlog templates. Affected:
   `task-tickets`, `task-review-cycle` (*Recording out-of-scope and non-blocking findings*: a
-  cycle with ≥2 findings files one parent `Review follow-ups — PR #N` with sub-issues),
+  cycle with ≥2 findings files one parent `[DEBT] Review follow-ups — PR #N` with sub-issues),
   `harness-capture`, `test-prune`, `repo-architecture`, `reference-review` (rejected check),
   `harness-init/scripts/sweep.sh`, `dev/commands/security-overview.md`.
 - **`queue-write` is a standing user grant on the `github` backend** (decided by the user,

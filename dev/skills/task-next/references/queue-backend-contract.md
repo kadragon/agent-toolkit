@@ -102,6 +102,8 @@ For GitHub, the standing grant in `git-authorization.md` → *Queue writes* cove
 In a standalone run, pass `no-queue-write` if the user expressly forbade queue writes.
 Report created refs, incomplete relations and pending keys with their `pending_path`. Let
 `create` manage the failure-only store. An error or unsupported op is never an `edit_file` response.
+For GitHub, choose a title prefix and labels from *Triage validation* below. Convert commit tags
+such as `[DOCS]` and `[REFACTOR]` to the queue's `[DOC]` and `[DEBT]` respectively.
 
 Before persisting a security finding, read `describe` with `"verify_visibility": true`. On
 public repositories, keep the finding out of queue items, file edits and pending drafts. Hold
@@ -159,8 +161,8 @@ hard error (exit 1, naming `gh auth login`) on a read, never a `backlog.md` fall
   (parallel refs) and `excluded[]` (`ref`, `reason`) naming the rest. `counts` cover every open
   sub-issue, with `counts.deferred` covering both parking labels. A lone issue carries itself:
   `items` `[title]`, `item_refs` `[ref]`. A parent with no eligible sub-issue is left out when
-  all are claimed. Otherwise its kind is `needs-decision` when every non-claimed child is
-  parked for a decision, `deferred` when all are parked by label and at least one is deferred,
+  all are claimed. When all non-claimed children are parked by label, its kind is
+  `needs-decision` if any need a decision or `deferred` otherwise. Its kind is
   or `blocked` for other exclusions. `tag` is the `[TYPE]` title prefix the items share.
 - **Parking.** An open `blockedBy` issue parks it (`blocked`, payload: the open blocker refs); a
   closed blocker is ignored. Either parking label also parks the issue. `needs-decision` takes
@@ -176,9 +178,11 @@ hard error (exit 1, naming `gh auth login`) on a read, never a `backlog.md` fall
   unresolvable → a warning, never a failed `list`).
 - **Order.** `someday` candidates stay after the regular queue. Within each partition, order by
   `security` first, then `p0` through `p3`, then issue number ascending. No priority means
-  `p2`, and an existing issue with conflicting priorities uses the most urgent label. A
-  parent candidate uses the parent's labels. The fast path caps this order at 3 and
-  `full_scan` returns it uncapped.
+  `p2`, and an existing issue with conflicting priorities uses the most urgent label.
+  A group ranks by the best security and priority pair from its parent and eligible children,
+  ignoring `someday` children in the regular queue. A parent labelled `someday` or a group whose
+  eligible children are all `someday` stays in the tail. Ties use the parent's issue number.
+  The fast path caps this order at 3 and `full_scan` returns it uncapped.
 - **Paging.** Every connection selection reads (issues, labels, blockers, sub-issues, closing
   PRs) is paged up to a page limit. Hitting it sets `incomplete: true` with a warning, leaves out
   any issue read only in part, any child whose same-repo parent was unread, and any parent with

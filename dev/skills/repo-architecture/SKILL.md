@@ -86,8 +86,8 @@ Two things to settle before queuing, because they decide the ticket's size:
 
 - **Does the seam already vary?** One adapter is a hypothetical seam. If nothing varies across
   it yet, the honest candidate is smaller than it looked.
-- **Is any existing behavior changing?** A pure restructure is `[REFACTOR]`; anything that
-  changes behavior needs its own test and a different tag.
+- **Is any existing behavior changing?** A pure restructure uses `[DEBT]` for a GitHub queue issue
+  and `[REFACTOR]` for a file queue item. A behavior change needs its own test and a different tag.
 
 ## Step 4 — Queue it
 
@@ -95,8 +95,7 @@ Check `queue_backend.py rejected` before filing, then send the accepted candidat
 `queue_backend.py create` (bundled with `dev:task-next`). Follow
 `../task-next/references/queue-backend-contract.md` → *Filing findings*. On GitHub, file it
 under the standing grant, with a stable key for the candidate, the agreed scope and acceptance
-criterion, and the vocabulary term for what gets deepened. Use `[DEBT]` for a pure restructure's
-GitHub title. Report the issue ref.
+criterion, and the vocabulary term for what gets deepened. Report the issue ref.
 
 On `edit_file`, append the accepted candidate to `backlog.md` as a normal item — scope, the acceptance
 criterion in one line, and the vocabulary term for what gets deepened. Do **not** implement it
