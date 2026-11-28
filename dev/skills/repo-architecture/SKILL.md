@@ -4,7 +4,7 @@ description: >-
   Scan this repo for deepening opportunities — shallow modules whose complexity should
   collapse behind a smaller interface — and queue the ones you pick as work items.
 disable-model-invocation: true
-version: 1.2.0
+version: 1.2.1
 ---
 
 # Repo Architecture
@@ -95,7 +95,8 @@ Check `queue_backend.py rejected` before filing, then send the accepted candidat
 `queue_backend.py create` (bundled with `dev:task-next`). Follow
 `../task-next/references/queue-backend-contract.md` → *Filing findings*. On GitHub, file it
 under the standing grant, with a stable key for the candidate, the agreed scope and acceptance
-criterion, and the vocabulary term for what gets deepened. Report the issue ref.
+criterion, and the vocabulary term for what gets deepened. Use `[DEBT]` for a pure restructure's
+GitHub title. Report the issue ref.
 
 On `edit_file`, append the accepted candidate to `backlog.md` as a normal item — scope, the acceptance
 criterion in one line, and the vocabulary term for what gets deepened. Do **not** implement it

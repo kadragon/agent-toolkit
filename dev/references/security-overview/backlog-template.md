@@ -10,7 +10,7 @@ Use the route selected by `security-overview.md` § 2-1.
   `queue_backend.py create`. For example, a Dependabot alert numbered 42 uses this item:
 
   ```json
-  {"key":"gh-alert/dependabot/42","title":"Upgrade the affected dependency","body":"Dependabot alert #42. Upgrade to the patched version.","labels":["security"]}
+  {"key":"gh-alert/dependabot/42","title":"[FIX] Upgrade the affected dependency","body":"Dependabot alert #42. Upgrade to the patched version.","labels":["security"]}
   ```
 
   The backend appends `<!-- gh-alert: dependabot/42 -->` on its own final line and reuses a matching
