@@ -19,7 +19,17 @@ CHANGED_FILES=$(git diff "${BASE_BRANCH}...HEAD" --name-only)
 SECURITY_HIT=$(echo "$CHANGED_FILES" | grep -Ei 'auth|crypto|secret|permission|network|\.env$|/env[./]|/env$|environment|\.github/workflows|(^|/)(dev|prod|guard|mods)/hooks|(^|/)\.claude/hooks/|(^|/)\.githooks/' | head -1 || true)
 BINARY_HIT=$(git diff "${BASE_BRANCH}...HEAD" --numstat | cut -f1,2 | grep -m1 -e '-' || true)
 MODE_OR_RENAME=$(git diff "${BASE_BRANCH}...HEAD" --summary | grep -E '^ (mode change|rename) ' | head -1 || true)
-SCRIPT_HIT=$(echo "$CHANGED_FILES" | grep -E '^(dev|prod|guard|mods)/.*\.(sh|py|ps1|cjs|ts|tsx)$' | head -1 || true)
+# Read NUL-delimited paths so Git's display quoting never affects the match.
+SCRIPT_HIT=$(
+  # Match raw filename bytes even when they are invalid in the caller's locale.
+  LC_ALL=C
+  while IFS= read -r -d '' script_path; do
+    if [[ "$script_path" =~ ^(dev|prod|guard|mods)/.*\.(sh|py|ps1|cjs|ts|tsx)$ ]]; then
+      printf '%s\n' "$script_path"
+      break
+    fi
+  done < <(git diff "${BASE_BRANCH}...HEAD" --name-only -z)
+)
 # a linked worktree (`../../task-next/references/cycle.md` → *Worktree cycle*): the lite merge's `git checkout <base>` cannot run here
 WORKTREE_HIT=$([[ "$(git rev-parse --path-format=absolute --git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]] && echo linked-worktree || true)
 DISPATCH_RUN="<assigned absolute run.json path, or empty for a non-dispatched run>"
