@@ -39,6 +39,9 @@ orchestrator's inline grading.
    harm path or confidence by design: it bypasses the harm check in step 2 and the confidence and
    `failure` filters in step 3, and is applied per `comment-rules.md` → *Applying*, not by this gate.
 
+Collect any launched Sonnet regression-test advisory per `agy-test-gaps.md` and adjudicate
+its candidates against the deduplicated general findings.
+
 ## Present
 
 Table: Priority · Title · Source · Scope (In/Out) · Gate (Apply/Skip) · Blocking category · Recommendation. Then a

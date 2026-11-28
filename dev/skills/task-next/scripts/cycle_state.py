@@ -206,6 +206,7 @@ def main():
                 archive_review_dispositions(common, notes_path)
                 notes_path.unlink(missing_ok=True)   # the old cycle's notes do not bind the new one
                 evidence_path.unlink(missing_ok=True)   # nor do checks run against the old scope
+                (slot / "agy-test-gaps.run").unlink(missing_ok=True)
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".tmp")
             temporary.write_text(text, encoding="utf-8")

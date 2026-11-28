@@ -3,7 +3,7 @@ name: task-review-cycle
 description: >-
   Internal review-cycle primitive for `task-review`. Not a standalone entry
   point — do not invoke without an explicit caller argument.
-version: 1.23.1
+version: 1.24.0
 ---
 # Dev Review Cycle
 Review workflow adapted from [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (2026-10-15).
@@ -142,16 +142,14 @@ The read-only pass returns code and contract findings, grading execution criteri
 Use the permitted lite fallback or grade the contract inline. Apply the same review scope.
 Disclose self-grading and satisfy required independence with an allowed reviewer.
 
-**Panel** (`references/risk-routing.md` → *Panel*) — launch agy + Codex per
-`references/review-sources.md` one turn before the reviewer call. **Never wait on, stop, or
-`sleep`-bound** either; reclaim results per `references/late-source-reclaim.md`.
+**Panel** — launch per `references/review-sources.md` one turn before the reviewer call.
+**Never wait on or stop** panel runs. Reclaim per `references/late-source-reclaim.md`.
 
 **Advisory comments** — run `references/review-sources.md` → *Advisory comments pass* once
 per cycle. A skipped or empty pass leaves the blocking verdict unchanged.
 
 ## Step 3: Consolidate and confirm
-Follow `references/consolidation-guide.md` for security classification, approval, reporting,
-queue filing and dispositions. Record each verdict per *Report review send-backs to dispatch*.
+Follow `references/consolidation-guide.md` for findings, advisory results, and dispatch verdicts.
 
 ## Step 4: Apply
 

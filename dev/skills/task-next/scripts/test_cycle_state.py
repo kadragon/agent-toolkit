@@ -484,6 +484,16 @@ class RecoveryTest(unittest.TestCase):
     def test_retire_is_idempotent(self):
         self.assertFalse(self.state("retire")["retired"])
 
+    def test_sonnet_attempt_survives_resave_but_not_contract_replacement(self):
+        first_contract = contract("first_cycle")
+        saved = self.state("save", text=first_contract)
+        marker = Path(saved["contract_path"]).with_name("agy-test-gaps.run")
+        marker.write_text("first-review", encoding="utf-8")
+        self.state("save", text=first_contract)
+        self.assertTrue(marker.is_file())
+        self.state("save", "--replace", text=contract("second_cycle"))
+        self.assertFalse(marker.exists())
+
     def test_review_dispositions_survive_retirement_and_scope_replacement(self):
         self.state("save", text=contract("first_cycle"))
         disposition = {"head": "abc", "id": "same-defect", "sources": ["code-review", "codex"],
