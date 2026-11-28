@@ -170,10 +170,8 @@ NO_COLOR=1 TERM=dumb agy -p "$REVIEW_PROMPT" \
   --add-dir "$REPO_ROOT" \
   --print-timeout 15m >"$AGY_OUT" 2>"$AGY_ERR" || AGY_EXIT=$?
 
-# agy can print a retry's 429 before reporting a different terminal error.
-TERMINAL_DIAGNOSTIC=""
-if [ "$AGY_EXIT" -gt 0 ] && [ "$AGY_EXIT" -lt 124 ]; then
-  TERMINAL_DIAGNOSTIC=$(awk '
+terminal_diagnostic() {
+  awk '
     { sub(/\r$/, "") }
     !NF || /^[[:space:]]+at[[:space:]]/ { next }
     tolower($0) ~ /^[[:space:]]*((your[[:space:]]+)?(quota[[:space:]]+)?(will[[:space:]]+)?resets?[[:space:]]+(in|after|at)|retry[[:space:]]+(in|after)|retry-after:)/ {
@@ -186,8 +184,8 @@ if [ "$AGY_EXIT" -gt 0 ] && [ "$AGY_EXIT" -lt 124 ]; then
       if (hint != "") print hint
       else if (prior_hint != "") print prior_hint
     }
-  ' "$AGY_ERR")
-fi
+  ' "$1"
+}
 
 is_quota_failure() {
   local error="${1%%$'\n'*}"
@@ -202,15 +200,30 @@ is_quota_failure() {
       ;;
     *)
       local prefix='^[[:space:]]*((API[[:space:]]+)?error:[[:space:]]*)?'
-      local http='HTTP([[:space:]]+error)?[[:space:]:]+429\b|429([[:space:]]+(Too Many Requests|Resource (has been )?exhausted)\b|[[:space:]]*$)'
+      local http='(HTTP([[:space:]]+error)?[[:space:]:]+)?429([[:space:]]+(Too Many Requests|Resource (has been )?exhausted)\b|[[:space:].]*$)'
       local resource='RESOURCE_EXHAUSTED([[:space:]]+\(code[[:space:]]+429\)|[[:space:].]*$)'
       local message='(((individual|model|api|request|usage|your)[[:space:]]+)?quota|rate[[:space:]-]limit)[[:space:]]+((is|has been)[[:space:]]+)?(exhausted|exceeded|reached)\b|you[[:space:]]+(have[[:space:]]+)?(exhausted|exceeded|reached)[[:space:]]+your[[:space:]]+(quota|rate limit)\b'
-      grep -Eiq "$prefix($http|$resource|$message)" <<<"$error"
+      local retry_notice='\b(during[[:space:]]+(a[[:space:]]+|the[[:space:]]+)?retry|retrying[[:space:]]+in|retry[[:space:]]+attempt[[:space:]]+[0-9]+)\b'
+      grep -Eiq "$prefix($http|$resource|$message)" <<<"$error" && ! grep -Eiq "$retry_notice" <<<"$error"
       ;;
   esac
 }
 
-if is_quota_failure "$TERMINAL_DIAGNOSTIC"; then
+# agy can leave a retry warning on stderr and report the request failure on stdout.
+has_conflicting_stdout_error() {
+  local diagnostic
+  diagnostic=$(terminal_diagnostic "$AGY_OUT")
+  local error="${diagnostic%%$'\n'*}"
+  local error_prefix='^[[:space:]]*(AGY_ERROR:|((API|HTTP)[[:space:]]+)?(error|fatal):|HTTP[[:space:]]+[45][0-9][0-9]\b)'
+  grep -Eiq "$error_prefix" <<<"$error" && ! is_quota_failure "$diagnostic"
+}
+
+TERMINAL_DIAGNOSTIC=""
+if [ "$AGY_EXIT" -gt 0 ] && [ "$AGY_EXIT" -lt 124 ]; then
+  TERMINAL_DIAGNOSTIC=$(terminal_diagnostic "$AGY_ERR")
+fi
+
+if is_quota_failure "$TERMINAL_DIAGNOSTIC" && ! has_conflicting_stdout_error; then
   RESET_DURATION='(resets? (in|after)|retry (in|after))[[:space:]]*([0-9]+([.][0-9]+)?[[:space:]]*(hours?|minutes?|seconds?|hrs?|mins?|secs?|h|m|s)[[:space:]]*)+\b'
   RESET_TIME='resets? at[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})'
   RESET=$(grep -Eio -e "$RESET_DURATION" -e "$RESET_TIME" -e 'retry-after:[[:space:]]*[0-9]+\b' <<<"$TERMINAL_DIAGNOSTIC" \

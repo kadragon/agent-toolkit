@@ -244,6 +244,7 @@ def case_quota_exhaustion(tmp):
     print("\ncase: agy quota errors publish a skip, with the reset when supplied")
     for index, (stderr, reset) in enumerate((
         ("HTTP 429 Too Many Requests\nQuota resets in 2 hours.\n", "2 hours"),
+        ("HTTP 429 during retry\nHTTP 429 Too Many Requests\nRetry in 30 seconds.\n", "30 seconds"),
         ('AGY_ERROR: {"error_code":429,"code_kind":"http","status":"RESOURCE_EXHAUSTED",'
          '"short_error":"Individual quota reached. Resets in 1h15m38s."}\n', "1h15m38s"),
         ('API Error: {"code": 429}\nRetry-After: 3600\n', "3600"),
@@ -277,6 +278,9 @@ def case_quota_diagnostics_are_not_review_text_or_hard_failures(tmp):
         ("", "HTTP 429 during retry\nQuota resets in 2 hours.\nPermission denied.\n", 1, "empty"),
         ("", "API Error: HTTP 403 Forbidden after retrying HTTP 429\n", 1, "empty"),
         ("Error: fetch failed\n", "Retrying request after HTTP 429 (attempt 3/3)\n", 1, "failed"),
+        ("Error: fetch failed\n", "HTTP 429 during retry\n", 1, "failed"),
+        ("", "HTTP 429 Too Many Requests; retrying in 5 seconds\n", 1, "empty"),
+        ("Error: fetch failed\n", "HTTP 429 Too Many Requests\n", 1, "failed"),
         ("", 'API Error: {"code": 429\n', 1, "empty"),
         ("", 'AGY_ERROR: {"error_code":403,"status":"PERMISSION_DENIED",'
          '"short_error":"Prior retry returned HTTP 429."}\n', 1, "empty"),
@@ -287,7 +291,7 @@ def case_quota_diagnostics_are_not_review_text_or_hard_failures(tmp):
         sub.mkdir()
         proc, _, _, result_dir = run(sub, stdout=stdout, stderr=stderr, exit_code=code)
         check(f"{status}: exit and meta stay unchanged",
-              (proc.returncode == 0) == (status == "ok") and meta(result_dir).get("status") == status,
+              proc.returncode == (0 if status == "ok" else 1) and meta(result_dir).get("status") == status,
               proc.stderr)
         check(f"{status}: no quota sentinel", "quota-exhausted" not in proc.stdout, proc.stdout)
 
