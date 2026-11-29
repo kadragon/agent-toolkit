@@ -1,6 +1,6 @@
 ---
 name: dispatch
-version: 3.14.1
+version: 3.15.0
 description: >-
   Dispatch work from a home repo to a child Codex or Claude Code session in another repo listed in
   the home's repos/*.md, using Herdr (`hc run`). Use when the user asks to
@@ -81,7 +81,7 @@ See `references/quota-snapshot.md` for refresh warnings, pass files, and a manua
 | `claude` | Route `luna` to `haiku`, mid-tier `sol` below `xhigh` to `sonnet`, top-tier `sol/high` to `opus/high`, and `terra` to `sonnet` at the chosen effort. Carry any escalation floor. |
 
 - With `prefer_expiring_passes`, use `xhigh` for top-tier work when warranted. Only `production DB` and `deploy` qualify as task-based exceptions.
-- For a shared-cache hold, see the [same-tier Claude fallback](references/codex-readiness.md#before-a-shared-cache-codex-wave).
+- For a [shared-cache hold](references/codex-readiness.md#before-a-shared-cache-codex-wave), check the verified Codex wave before the same-tier Claude fallback when `bias` is `codex` and `prefer_expiring_passes` is set.
 - Launch: use `--user-pinned` for an explicit user choice. For a `critical` CLI
   (check `raw_state` when present), pass `--approve-critical` only with the user's approval.
   An exception category may be followed by `: detail`. Report any quota warnings.
