@@ -9,9 +9,10 @@ Evaluate on every run, including explicit path flags.
 For the Step 6 lite recheck, update the base's remote-tracking ref:
 `git fetch --no-write-fetch-head origin "refs/heads/$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH"`.
 
-Set `RISK_BASE` to the base branch from Setup or its remote-tracking ref in Step 6. For a
-`risk-based` dispatch PR use `refs/remotes/origin/HEAD`, the same ref dispatch uses at the report gate.
-If that ref is unavailable, use the base from Setup and add `--panel`.
+Set `RISK_BASE` to the base branch from Setup or its remote-tracking ref in Step 6. After opening a
+`risk-based` GitHub dispatch PR, confirm `baseRefOid` and `headRefOid` with `gh pr view` and
+re-run the floor using that base SHA before launching reviewers. If the PR comparison is
+unavailable, keep the base from Setup and require the panel.
 For a dispatched run, set `DISPATCH_RUN` to the absolute
 `run.json` path beside the assigned `result.json`, including when the receipt is missing. Use
 an empty string for other runs. Set `ROUTE_FLAGS` from these inputs:
@@ -68,8 +69,8 @@ risk even if `panel_required` is false. Use the panel if a diff changes sensitiv
 that path-based checks cannot identify.
 
 **Panel** — for Codex queue and new-work receipts with `review_policy: risk-based`, use
-`panel_required` to choose three required sources or one independent reviewer. Routing to a PR
-because of a linked worktree, Git authority, or required CI does not by itself require the panel.
+`panel_required` to choose three required sources or one independent reviewer. The
+`dispatch-ci` reason preserves the PR and CI requirement even outside a linked worktree.
 Without that receipt policy, the agy + Codex sources run by default on hub and on `--no-hub`.
 Announce panel on/off with the route. A route judged lite runs one reviewer only (*Lite
 reviewer* below): lite skips `ci-wait.sh`, so a panel there would still be `.pending` at the

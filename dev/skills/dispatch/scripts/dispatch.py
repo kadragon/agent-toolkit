@@ -148,6 +148,10 @@ REVIEW_SOURCES = ("claude", "agy", "codex")
 TIMING_DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError)
 PR_REFERENCE = re.compile(r"\b(?:PR|pull request)\s*[#-]?\d+\b|/pulls?/\d+\b", re.IGNORECASE | re.ASCII)
 GITHUB_PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9][0-9]*", re.ASCII)
+GITHUB_ORIGIN = re.compile(
+    r"(?:https?://github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+    re.ASCII | re.IGNORECASE,
+)
 NO_WORK_PREFIX = re.compile(
     r"^\s*(?:no (?:eligible )?(?:work|changes)\b|작업 없음|처리할 (?:작업|이슈)(?:이|가)? 없)",
     re.IGNORECASE,
@@ -689,7 +693,7 @@ def gate_review_result(result, run):
     risk_based = run is not None and run.get("review_policy") == "risk-based"
     require_review_sources = run is None or requires_review_sources(run)
     if risk_based:
-        require_review_sources = risk_based_panel(run, result.get("head"))
+        require_review_sources = review_record(result).get("require_panel") is True or risk_based_panel(run, result)
     if require_review_sources:
         result = gate_required_reviews(result)
     if result["status"] == "blocked":
@@ -703,19 +707,36 @@ def gate_review_result(result, run):
     return {**result, "review_warning": f"{warning} | {reason}" if warning else reason}
 
 
-def risk_based_panel(run, head):
-    """Classify the reported commit in the receipt's repository, including linked-worktree commits."""
-    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+def risk_based_panel(run, result):
+    """Use the PR's current base and head in the receipt's repository."""
+    head, pr = result.get("head"), result.get("pr")
+    if not isinstance(head, str) or not phase_timing.HEAD.fullmatch(head):
+        return True
+    if not isinstance(pr, str) or not GITHUB_PR_URL.fullmatch(pr):
         return True
     floor = Path(__file__).resolve().parents[2] / "task-review-cycle" / "scripts" / "risk_floor.py"
     try:
+        options = {"cwd": run["cwd"], "stderr": subprocess.DEVNULL, "timeout": 5}
+        origin = subprocess.check_output(["git", "remote", "get-url", "origin"], **options).decode("utf-8").strip()
+        repo = GITHUB_ORIGIN.fullmatch(origin)
+        if not repo or not pr.casefold().startswith(f"https://github.com/{repo[1]}/pull/".casefold()):
+            return True
+        snapshot = json.loads(subprocess.check_output(
+            ["gh", "pr", "view", pr.rsplit("/", 1)[1], "--repo", repo[1], "--json", "baseRefOid,headRefOid,url"],
+            **options,
+        ))
+        base = snapshot["baseRefOid"]
+        if (snapshot["url"].casefold() != pr.casefold() or snapshot["headRefOid"] != head
+                or not isinstance(base, str) or not phase_timing.HEAD.fullmatch(base)):
+            return True
         output = subprocess.check_output(
-            [sys.executable, "-I", str(floor), "--base", "refs/remotes/origin/HEAD", "--head", head],
-            cwd=run["cwd"], stderr=subprocess.DEVNULL, timeout=5,
+            [sys.executable, "-I", str(floor), "--base", base, "--head", head],
+            **options,
         )
         decision = json.loads(output)
-        return decision["head"] != head or decision["panel_required"] is not False
-    except (KeyError, OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return (decision["head"] != head or decision["base"] != base
+                or decision["has_changes"] is not True or decision["panel_required"] is not False)
+    except (AttributeError, KeyError, OSError, ValueError, TypeError, subprocess.SubprocessError):
         return True
 
 
@@ -2012,6 +2033,9 @@ def send_task(args, run_path):
             return turn == run.get("sent_turn")
         return continuation or turn in (0, 1)
 
+    def resend_continuation(turn):
+        return run.get("sent_continuation", turn > 1)
+
     try:
         deadline = time.monotonic() + 30
         while True:
@@ -2021,7 +2045,8 @@ def send_task(args, run_path):
             else:
                 screen_reads += 1
                 screen, text = read_codex_screen(address, with_text=True)
-            if resend and screen not in {"ready", "warning", "warning-view"} and closing_warning is None:
+            if (resend and screen not in {"ready", "warning", "warning-view"}
+                    and not (screen == "waiting" and closing_warning is not None)):
                 if screen == "waiting":
                     print_screen_tail(address, text, run)
                 raise SystemExit(f"{address}: resend withheld; the Codex composer is not clear")
@@ -2098,7 +2123,7 @@ def send_task(args, run_path):
                     terminal = warning_terminal()
                     turn = terminal["turn"]
                     status = (terminal.get("status") or {}).get("state")
-                    continued = continuation or (resend and run.get("sent_continuation") is True)
+                    continued = continuation or (resend and resend_continuation(turn))
                     if (terminal["state"] != "live" or not (status == "idle" or (continued and status == "done"))
                             or not warning_turn_allowed(turn)
                             or (not continued and turn == 1 and not startup_composer(text))
@@ -2144,12 +2169,9 @@ def send_task(args, run_path):
                     sent_turn = run.get("sent_turn")
                     if terminal["turn"] != sent_turn:
                         raise SystemExit(f"{address}: resend withheld; the recorded turn no longer matches")
-                    if "sent_continuation" in run:
-                        continuation = run["sent_continuation"]
-                    elif sent_turn == 1 and not startup_composer(text):
+                    if "sent_continuation" not in run and sent_turn == 1 and not startup_composer(text):
                         raise SystemExit(f"{address}: resend withheld; the first task phase is ambiguous in this legacy receipt")
-                    else:
-                        continuation = sent_turn > 1
+                    continuation = resend_continuation(sent_turn)
                     if terminal["state"] != "live" or not (status == "idle" or (continuation and status == "done")):
                         raise SystemExit(f"{address}: resend withheld; the Codex terminal is not idle or on the same completed turn")
                     break

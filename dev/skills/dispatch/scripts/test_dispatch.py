@@ -1323,6 +1323,7 @@ class DispatchReceiptTests(DispatchTestCase):
                 ).strip()
 
             git("init", "-q", "-b", "main")
+            git("remote", "add", "origin", "https://github.com/example/repo.git")
             git("commit", "-qm", "base", "--allow-empty")
             base = git("rev-parse", "HEAD")
             git("update-ref", "refs/remotes/origin/main", base)
@@ -1334,21 +1335,33 @@ class DispatchReceiptTests(DispatchTestCase):
             git("commit", "-qm", "docs", cwd=worktree)
             low_head = git("rev-parse", "HEAD", cwd=worktree)
 
-            command = [sys.executable, "-I", str(SCRIPTS / "dispatch.py"), "report-review", str(path)]
+            pr = "https://github.com/example/repo/pull/12"
+            snapshot = {"headRefOid": low_head, "baseRefOid": base, "url": pr}
+            check_output = subprocess.check_output
             floor = SCRIPTS.parents[1] / "task-review-cycle" / "scripts" / "risk_floor.py"
 
-            def report(head, sources, *, review_head=None, ci="success", outcomes=None):
-                data = {"status": "ready", "phase": "review", "summary": "CI checked",
+            def gh_snapshot(args, **kwargs):
+                if args[0] != "gh":
+                    return check_output(args, **kwargs)
+                self.assertEqual(args[:6], ["gh", "pr", "view", "12", "--repo", "example/repo"])
+                return json.dumps(snapshot).encode("utf-8")
+
+            def report(head, sources, *, review_head=None, ci="success", outcomes=None, require_panel=False):
+                data = {"status": "ready", "phase": "review", "summary": "CI checked", "pr": pr,
                         "head": head, "ci": ci, "worktree": str(worktree),
-                        "review": {"head": review_head or head, "sources": sources, "status": "passed"},
+                        "review": {"head": review_head or head, "sources": sources, "status": "passed",
+                                   "require_panel": require_panel},
                         "review_sources": outcomes if outcomes is not None else dict.fromkeys(sources, "complete")}
-                subprocess.run(command, cwd=worktree, input=json.dumps(data), text=True, check=True)
+                with patch("sys.stdin", TextIOWrapper(BytesIO(json.dumps(data).encode("utf-8")))), \
+                        patch("dispatch.subprocess.check_output", side_effect=gh_snapshot):
+                    report_review(SimpleNamespace(result=str(path), pause=False, resume_merge=False))
                 return json.loads(path.read_text(encoding="utf-8"))
 
             def route():
                 return json.loads(subprocess.check_output(
                     [sys.executable, str(floor), "--base", "refs/remotes/origin/HEAD",
-                     "--dispatch-run", str(receipt), "--hub-required"], cwd=worktree, text=True,
+                     "--dispatch-run", str(receipt), "--head", git("rev-parse", "HEAD", cwd=worktree)],
+                    cwd=repo, text=True,
                 ))
 
             self.assertEqual(route()["route"], "hub")
@@ -1356,6 +1369,9 @@ class DispatchReceiptTests(DispatchTestCase):
             self.assertEqual(report(low_head, ["claude"])["status"], "ready")
             self.assertEqual(report(low_head, ["claude"], outcomes={})["status"], "blocked")
             self.assertEqual(report(low_head, ["claude"], ci="pending")["status"], "blocked")
+            del snapshot["baseRefOid"]
+            self.assertEqual(report(low_head, ["claude"])["phase"], "review-sources")
+            snapshot["baseRefOid"] = base
 
             (worktree / "deploy").mkdir()
             (worktree / "deploy" / "settings.yml").write_text("deployment: changed", encoding="utf-8")
@@ -1363,10 +1379,19 @@ class DispatchReceiptTests(DispatchTestCase):
             git("commit", "-qm", "deployment", cwd=worktree)
             high_head = git("rev-parse", "HEAD", cwd=worktree)
             self.assertTrue(route()["panel_required"])
+            snapshot["headRefOid"] = high_head
+            # A stale symbolic default points to a branch that already contains the risky change.
+            git("update-ref", "refs/remotes/origin/old-default", high_head)
+            git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/old-default")
             self.assertEqual(report(high_head, ["claude"])["phase"], "review-sources")
+            snapshot["headRefOid"] = low_head
+            self.assertEqual(report(low_head, ["claude"], require_panel=True)["status"], "blocked")
+            snapshot["headRefOid"] = high_head
             sources = ["claude", "agy", "codex"]
             self.assertEqual(report(high_head, sources, review_head=low_head)["status"], "blocked")
             self.assertEqual(report(high_head, sources)["status"], "ready")
+            snapshot["baseRefOid"] = high_head
+            self.assertEqual(report(high_head, ["claude"])["phase"], "review-sources")
 
     def test_report_review_writes_missing_source_reason_to_result(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -3983,7 +4008,7 @@ class CodexSendTests(DispatchTestCase):
                 self.assertIs(json.loads(receipt.read_text(encoding="utf-8"))["sent"], True)
 
     def test_weekly_limit_warning_on_each_delivery_path(self):
-        for mode in ("first", "no receipt", "continuation", "resend", "wave"):
+        for mode in ("first", "no receipt", "continuation", "resend", "legacy resend", "wave"):
             for weekly in (True, False):
                 with self.subTest(mode=mode, weekly=weekly), tempfile.TemporaryDirectory() as directory:
                     path = Path(directory) / "run.json"
@@ -3999,6 +4024,10 @@ class CodexSendTests(DispatchTestCase):
                     elif mode == "resend":
                         args.resend = True
                         run.update(sent="unconfirmed", sent_turn=0, sent_continuation=False)
+                    elif mode == "legacy resend":
+                        args.resend = True
+                        run.update(sent="unconfirmed", sent_turn=3)
+                        terminal.update(turn=3, status={"state": "done"})
                     elif mode == "wave":
                         run.update(wave="isolated", wave_trusted_at_start=True)
                         args.message = "$task-next --tree #701"
@@ -4031,6 +4060,34 @@ class CodexSendTests(DispatchTestCase):
                                 send(args)
                             validate.assert_not_called()
                     self.assertEqual(operations, ["f2", "esc", "send"] if weekly else ["f2"])
+
+    def test_resend_preserves_draft_revealed_after_weekly_limit_warning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.json"
+            write_json(path, {**DispatchReceiptTests.RECEIPT, "sent": "unconfirmed",
+                              "sent_turn": 0, "sent_continuation": False})
+            terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE}
+            page = self.WEEKLY_LIMIT_NOTICE.replace("3 of 3", "1 of 1")
+            draft = self.READY.replace("Ask Codex to do anything", "Keep this draft")
+            frames = iter([self.SINGLE_WARNING, page, draft])
+            operations = []
+
+            def respond(command, *params):
+                if command == "get":
+                    if "send" in operations:
+                        return {**terminal, "turn": 1, "status": {"state": "working"}}
+                    return terminal
+                if command == "read":
+                    return self.screen(next(frames, self.READY))
+                operations.append(params[-1] if command == "keys" else command)
+                return {"started": True}
+
+            args = SimpleNamespace(address="t7", message="a task", run=path, resend=True)
+            with patch("dispatch.hc_json", side_effect=respond), patch("dispatch.time.sleep"):
+                with self.assertRaisesRegex(SystemExit, "resend withheld; the Codex composer is not clear"):
+                    send(args)
+            self.assertEqual(operations, ["f2", "esc"])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["sent"], "unconfirmed")
 
     def test_launch_codex_accepts_weekly_limit_warning_on_each_page(self):
         terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE}

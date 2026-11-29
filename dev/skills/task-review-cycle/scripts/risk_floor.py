@@ -58,7 +58,8 @@ def binary_path(revision):
 
 def diff_reasons(revision):
     reasons = {}
-    for path, previous_path, status, old_mode, new_mode in changed_paths(revision):
+    changes = list(changed_paths(revision))
+    for path, previous_path, status, old_mode, new_mode in changes:
         for changed in (path, previous_path):
             if changed is None:
                 continue
@@ -75,35 +76,40 @@ def diff_reasons(revision):
     binary = binary_path(revision)
     if binary is not None:
         reasons["binary"] = {"path": binary}
-    return reasons
+    return reasons, bool(changes)
 
 
-def requires_dispatch_panel(receipt):
+def dispatch_reasons(receipt):
     if not receipt:
-        return False
+        return {}
     try:
         data = json.loads(Path(receipt).read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return True
+        return {"three-source-review": {}}
     if not isinstance(data, dict):
         raise ValueError("dispatch receipt must be a JSON object")
     if "review_policy" in data:
-        return data["review_policy"] not in ("head-bound", "risk-based")
-    legacy = data.get("require_review_sources")
-    return legacy is not None and legacy is not False
+        if data["review_policy"] == "risk-based":
+            return {"dispatch-ci": {}}
+        if data["review_policy"] == "head-bound":
+            return {}
+    else:
+        legacy = data.get("require_review_sources")
+        if legacy is None or legacy is False:
+            return {}
+    return {"three-source-review": {}}
 
 
 def classify(args):
     base = git("rev-parse", "--verify", "--end-of-options", f"{args.base}^{{commit}}").decode("ascii").strip()
     head = git("rev-parse", "--verify", "--end-of-options", f"{args.head}^{{commit}}").decode("ascii").strip()
-    reasons = diff_reasons(f"{base}...{head}")
+    reasons, has_changes = diff_reasons(f"{base}...{head}")
     diff_requires_panel = bool(reasons)
     if git("rev-parse", "--path-format=absolute", "--git-dir") != git(
         "rev-parse", "--path-format=absolute", "--git-common-dir"
     ):
         reasons["linked-worktree"] = {}
-    if requires_dispatch_panel(args.dispatch_run):
-        reasons["three-source-review"] = {}
+    reasons.update(dispatch_reasons(args.dispatch_run))
     for applies, code in (
         (args.pr, "pr-requested"),
         (args.panel, "panel-requested"),
@@ -121,6 +127,7 @@ def classify(args):
         "base": base,
         "head": head,
         "route": route,
+        "has_changes": has_changes,
         "panel_required": diff_requires_panel or any(
             reason in reasons for reason in ("three-source-review", "panel-requested", "panel-running")
         ),

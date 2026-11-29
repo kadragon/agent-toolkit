@@ -182,10 +182,11 @@ budget when reclaiming.
 For `review_policy: risk-based`, refresh the risk floor on the final committed head. If
 `panel_required` is true, follow the same three-source rules. Otherwise record the single
 independent reviewer in `review.sources` and its `"complete"` outcome in `review_sources`.
-Both routes require `ci: "success"` on that head. The report gate evaluates the committed diff
-in the receipt's checkout against `refs/remotes/origin/HEAD` and requires the panel if that
-comparison is unavailable. After a repair or resync, re-evaluate the floor before selecting the
-sources for confirmation.
+Both routes require `ci: "success"` on that head. The report gate verifies the GitHub PR's base
+and head in the receipt's repository. An empty or unverifiable comparison requires the panel.
+When an explicit panel request or risk judgment requires more reviewers than the diff floor,
+set `review.require_panel` to `true` and carry it forward on resume. After a repair or resync,
+re-evaluate the floor before selecting the sources for confirmation.
 
 After final verification, pass the pre-merge report as UTF-8 JSON on stdin to the installed
 dispatch script. Use the assigned path beside the current dispatch receipt. The helper exits 0 even
