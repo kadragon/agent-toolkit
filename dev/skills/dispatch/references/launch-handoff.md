@@ -23,19 +23,17 @@ Verify approvals using the original user request and Git limits carried in the h
 ## Git authority in the handoff
 
 Pass the verbatim originating request in `--request`. For queue and new work, verify that the
-request or a separate grant authorizes the Git actions the task needs. Record the exact grant,
-grantor and date in `--git-limits` and confirm the record with `--git-grant-recorded`.
-The values `none`, `no-push` and `pr-only` can follow a verified workflow invocation without
-that flag. The child checks the originating request and recorded grant when establishing authority.
+request or a separate grant authorizes the Git actions the task needs. Include a separately
+verified grant verbatim with the grantor and date in `--request` and add `--git-grant-recorded`.
+Use `none`, `no-push` or `pr-only` in `--git-limits` for the authorized effects.
+The child checks the originating request and recorded grant when establishing authority.
 
 When the user stated no Git limits, omit `--git-limits` for queue and new work. The launcher
 records the dispatch default through merge (`DEFAULT_GIT_LIMITS` in `dispatch.py`), and the child
 applies `../../task-next/references/git-authorization.md` → *Dispatch default*. Forward a
-user-stated Git limit instead, as `no-push`, `pr-only` or the verbatim grant with
-`--git-grant-recorded`; narrower limits win. Never leave a Git restriction only in `--request`;
-non-Git restrictions travel there. Queue and new launches reject blank and
-recognized placeholder values. A free-form
-restriction by itself cannot establish a grant. For implementation-only work, use
+user-stated Git limit in `--git-limits` using the matching value. Preserve narrower Git limits
+and use `--request` for non-Git restrictions. Queue and new launches require a supported limit
+when one is supplied for a grant. For implementation-only work, use
 `--no-git-writes`. The child receives `implementation-only` and stops before commits, pushes
 or PR writes. Any additional restrictions from `--git-limits` apply from worktree preparation
 onward. The child quotes them separately in the Sprint Contract for handoff and resume.

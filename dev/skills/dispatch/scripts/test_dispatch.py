@@ -36,6 +36,7 @@ from dispatch import (
     first_prompt,
     free_name,
     launch,
+    load_run,
     lock_run,
     main,
     peek,
@@ -119,6 +120,7 @@ class ChildArgvTests(unittest.TestCase):
                     child_argv("codex", model, "high", None, False),
                     ["codex", "--no-daemon", "--no-alt-screen", "--approve-for-me", "-m", model,
                      "-c", "model_reasoning_effort=high",
+                     "-c", "suppress_unstable_features_warning=true",
                      "-c", 'shell_environment_policy.set.PYTHONUTF8="1"',
                      "-c", 'shell_environment_policy.set.PYTHONIOENCODING="utf-8"'],
                 )
@@ -160,7 +162,7 @@ class DispatchReceiptTests(DispatchTestCase):
     TERMINAL = {"address": "t7", "parent": "t6", "created_ms": 50, "state": "live"}
     RECEIPT = {**TERMINAL, "cli": "codex", "sent": False, "screen_reads": 0}
     FIELDS = {"Original user request (verbatim)": "큐 모두 돌려 (--all)\n• Do the work\n- Git limits: example",
-              "Assigned unit": "First queued item", "Git limits": " pr-only\nDon't merge. ",
+              "Assigned unit": "First queued item", "Git limits": "pr-only",
               "Review transfer approval (standing)": STANDING_REVIEW_TRANSFER}
     REVIEW_APPROVAL = '이 PR diff를 Claude와 agy에 보내도 됩니다.\n"Codex"도 승인합니다.'
     HANDOFF = {"work_kind": "queue", "request": FIELDS["Original user request (verbatim)"],
@@ -217,6 +219,15 @@ class DispatchReceiptTests(DispatchTestCase):
             resume = pre_merge_resume(receipt, run, cwd)
             self.assertTrue(resumes_pre_merge_stop(resume, cwd, "claude", "/dev:task-next --resume unit"))
             self.assertFalse(resumes_pre_merge_stop(resume, cwd, "claude", "/dev:task-next --resume another"))
+            idle_replacement = {**self.RECEIPT, "cwd": str(cwd), "pre_merge_resume": resume, "sent": False}
+            inherited = pre_merge_resume(cwd / "replacement" / "run.json", idle_replacement, cwd)
+            self.assertTrue(resumes_pre_merge_stop(inherited, cwd, "codex", "$task-next --resume unit"))
+            self.assertFalse(resumes_pre_merge_stop(inherited, cwd, "codex", "$task-next --resume another"))
+            self.assertIsNone(pre_merge_resume(receipt, {**idle_replacement, "sent": True}, cwd))
+            self.assertIsNone(pre_merge_resume(receipt, idle_replacement, cwd / "another-repo"))
+            activated = {**idle_replacement, "cli": "claude", "sent": True, "pre_merge_stop": True}
+            inherited = pre_merge_resume(cwd / "replacement" / "run.json", activated, cwd)
+            self.assertFalse(resumes_pre_merge_stop(inherited, cwd, "claude", "/dev:task-next --resume another"))
             receipt.with_name("result.json").unlink()
             resume = pre_merge_resume(receipt, run, cwd)
             self.assertTrue(resumes_pre_merge_stop(resume, cwd, "claude", "/dev:task-next --resume unit"))
@@ -225,7 +236,7 @@ class DispatchReceiptTests(DispatchTestCase):
     def launch_args(self, cwd, **overrides):
         args = dict(cwd=str(cwd), name="repo", parent="t6", cli="codex", model="gpt-6.1-terra",
                     effort="medium", task="$task-next", message=None, keep_connectors=False,
-                    dry_run=False, git_grant_recorded=True, **self.HANDOFF)
+                    dry_run=False, git_grant_recorded=False, **self.HANDOFF)
         return SimpleNamespace(**(args | overrides))
 
     def test_missing_or_blank_handoff_fields_stop_launch(self):
@@ -301,8 +312,10 @@ class DispatchReceiptTests(DispatchTestCase):
 
     def test_launch_preserves_git_grant_or_marks_no_writes(self):
         grant = "2026-11-27, repository owner: Commit, push the branch and open a PR.\n"
+        with self.assertRaisesRegex(SystemExit, "--git-limits=none.*--request"):
+            launch(self.launch_args(Path.cwd(), git_limits=grant, git_grant_recorded=True, dry_run=True))
         for kind, limits, no_writes, expected in (
-            ("queue", grant, False, grant),
+            ("queue", " PR-ONLY ", False, "pr-only"),
             ("new", "no-push", False, "no-push"),
             ("new", "pr-only", False, "pr-only"),
             ("queue", "none", False, "none"),
@@ -316,7 +329,7 @@ class DispatchReceiptTests(DispatchTestCase):
             with self.subTest(kind=kind, limits=limits, no_writes=no_writes):
                 task = "$task-new Update docs" if kind == "new" else "$task-next --tree"
                 args = self.launch_args(Path.cwd(), work_kind=kind, git_limits=limits, task=task,
-                                        git_grant_recorded=limits == grant, no_git_writes=no_writes, dry_run=True)
+                                        git_grant_recorded=limits == " PR-ONLY ", no_git_writes=no_writes, dry_run=True)
                 with patch("dispatch.warn_linked_worktree"), redirect_stdout(StringIO()) as stdout:
                     launch(args)
                 prompt = json.loads(stdout.getvalue())["task"]
@@ -874,6 +887,13 @@ class DispatchReceiptTests(DispatchTestCase):
                     write_json(previous, {**self.RECEIPT, "cli": "codex", **previous_fields})
 
                 def start_child(*_args, **_kwargs):
+                    # The previous helper needs an address string to read the early policy.
+                    pending = json.loads(receipt.read_text(encoding="utf-8"))
+                    self.assertIs(pending["launch_pending"], True)
+                    self.assertEqual(pending["address"], "")
+                    self.assertEqual(pending["created_ms"], -1)
+                    with self.assertRaisesRegex(SystemExit, "cannot read dispatch receipt"):
+                        load_run(receipt)
                     if previous_fields is None:
                         working = {**result, "status": "working"}
                         with patch("sys.stdin", TextIOWrapper(BytesIO(json.dumps(working).encode("utf-8")))):
@@ -1494,6 +1514,30 @@ class DispatchReceiptTests(DispatchTestCase):
                         collect(SimpleNamespace(run=receipt, close=False))
                     self.assertEqual(json.loads(output.getvalue())["result"], saved)
 
+    def test_report_review_keeps_intake_working_and_gates_merge(self):
+        progress = {"status": "working", "phase": "intake", "summary": "큐를 확인하고 있습니다."}
+        with tempfile.TemporaryDirectory() as directory:
+            receipt = Path(directory) / "run.json"
+            write_json(receipt, {**self.RECEIPT, "review_policy": "three-source"})
+            path = receipt.with_name("result.json")
+            review_progress = {**progress, "phase": "review", "head": "a" * 40, "pr": 123}
+            for payload, expected in (
+                (progress, progress),
+                (review_progress, review_progress),
+                ({**review_progress, "phase": "pre-merge"}, {
+                    **review_progress, "status": "blocked", "phase": "review-sources",
+                    "summary": "claude: no completed result\nagy: no completed result\ncodex: no completed result",
+                }),
+                ({**progress, "phase": "merge"}, {
+                    **progress, "status": "blocked", "phase": "review-sources",
+                    "summary": "claude: no completed result\nagy: no completed result\ncodex: no completed result",
+                }),
+            ):
+                with self.subTest(phase=payload["phase"]):
+                    with patch("sys.stdin", TextIOWrapper(BytesIO(json.dumps(payload).encode("utf-8")))):
+                        report_review(SimpleNamespace(result=path, pause=False, resume_merge=False))
+                    self.assertEqual(json.loads(path.read_text(encoding="utf-8")), expected)
+
     def test_report_review_distinguishes_continuing_merge_from_pause(self):
         head = "a" * 40
         cases = (
@@ -1690,6 +1734,19 @@ class DispatchReceiptTests(DispatchTestCase):
                     self.assertNotEqual(report["stop_reason"], "hooks_broken")
             report, _ = self.collect_report(directory, {"state": "idle"}, screen=failure, cli="claude")
             self.assertIsNone(report["stop_reason"])
+
+    def test_collect_flags_current_standalone_codex_hook_approval_notice(self):
+        notice = "⚠ plugin contents changed; hook approval required"
+        composer = "› Ask Codex to do anything"
+        with tempfile.TemporaryDirectory() as directory:
+            for screen, expected in (
+                (f"› Task\n\n{notice}\n\n{composer}", "hooks_broken"),
+                (f"› Previous task\n\n{notice}\n\n› Current task\n\n{composer}", None),
+                (f"› Task\n\n• Ran a command\n  └ {notice}\n\n{composer}", None),
+            ):
+                with self.subTest(screen=screen):
+                    report, _ = self.collect_report(directory, {"state": "idle"}, screen=screen)
+                    self.assertEqual(report["stop_reason"], expected)
 
     def test_collect_flags_a_child_whose_plugin_directory_was_removed(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as home:
@@ -3319,8 +3376,9 @@ class WorkflowDocsTests(unittest.TestCase):
                       layout_step)
         self.assertIn("When the user states no Git limits, omit `--git-limits` for queue or new work", launch_step)
         self.assertNotIn("ask once before launch", launch_step)
-        self.assertIn("If an explicit full-workflow invocation grants the required Git writes and sets no narrower "
-                      "limits, pass `--git-limits='none'`.", launch_step)
+        self.assertIn("For an explicit grant, use `none`, `no-push` or `pr-only`", launch_step)
+        self.assertIn("For a separately verified grant, include it in `--request` and add `--git-grant-recorded`.",
+                      launch_step)
         self.assertIn("For standalone work that needs no Git writes and has no user-provided limits, "
                       "pass `--git-limits='not specified'`.", launch_step)
         launch_examples = re.findall(r"```sh (.*?dispatch\.py.*?) ```", launch_step)
@@ -3661,31 +3719,49 @@ class CodexSendTests(DispatchTestCase):
 
     def test_standalone_pr_review_sets_policy_on_continuation(self):
         terminal = DispatchReceiptTests.TERMINAL
-        with tempfile.TemporaryDirectory() as directory:
-            receipt = Path(directory) / "run.json"
-            sent = False
+        grant = DispatchReceiptTests.REVIEW_APPROVAL
+        for options, expected in (
+            ({}, "Review transfer approval (standing)"),
+            ({"review_transfer_approval": grant}, grant),
+            ({"no_standing_review_approval": True}, None),
+        ):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as directory:
+                receipt = Path(directory) / "run.json"
+                sent = False
 
-            def respond(command, *args, timeout=None):
-                nonlocal sent
-                if command == "get":
-                    state = {**self.IDLE, "turn": 2, "status": {"state": "done"}}
-                    return {**terminal, **(self.WORKING if sent else state)}
-                if command == "read":
-                    return self.screen(self.READY)
-                self.assertEqual(command, "send")
-                sent = True
+                def respond(command, *args, timeout=None):
+                    nonlocal sent
+                    if command == "get":
+                        state = {**self.IDLE, "turn": 2, "status": {"state": "done"}}
+                        return {**terminal, **(self.WORKING if sent else state)}
+                    if command == "read":
+                        return self.screen(self.READY)
+                    self.assertEqual(command, "send")
+                    sent = True
+                    saved = json.loads(receipt.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["review_policy"], "three-source")
+                    prompt = " ".join(args)
+                    self.assertIn("include review_sources", prompt)
+                    metadata = prompt.split("<dispatch-handoff>\n", 1)[1].split("\n</dispatch-handoff>", 1)[0]
+                    fields = json.loads(metadata)
+                    if expected is None:
+                        self.assertIn("Review transfer approval (restricted)", fields)
+                        self.assertNotIn("Review transfer approval (verbatim)", fields)
+                    elif options:
+                        self.assertEqual(fields["Review transfer approval (verbatim)"], expected)
+                    else:
+                        self.assertEqual(fields[expected], STANDING_REVIEW_TRANSFER)
+                    if options:
+                        self.assertNotIn("Review transfer approval (standing)", fields)
+                    return {"started": True}
+
+                self.launch_codex(directory, respond, work_kind="standalone", task=None, **options)
                 saved = json.loads(receipt.read_text(encoding="utf-8"))
-                self.assertEqual(saved["review_policy"], "three-source")
-                self.assertIn("include review_sources", " ".join(args))
-                return {"started": True}
-
-            self.launch_codex(directory, respond, work_kind="standalone", task=None)
-            saved = json.loads(receipt.read_text(encoding="utf-8"))
-            write_json(receipt, {**saved, "sent": True})
-            args = SimpleNamespace(address="t7", message="$task-review --pr 12", run=receipt, continuation=True)
-            with patch("dispatch.hc_json", side_effect=respond), redirect_stdout(StringIO()):
-                send(args)
-            self.assertTrue(sent)
+                write_json(receipt, {**saved, "sent": True})
+                args = SimpleNamespace(address="t7", message="$task-review --pr 12", run=receipt, continuation=True)
+                with patch("dispatch.hc_json", side_effect=respond), redirect_stdout(StringIO()):
+                    send(args)
+                self.assertTrue(sent)
 
     def test_standalone_review_uses_three_sources_when_hub_is_available(self):
         for message, policy in (
@@ -3903,6 +3979,57 @@ class CodexSendTests(DispatchTestCase):
                 self.assertEqual(operations, ["f2", "right", "right", "esc", "send"])
                 receipt = Path(directory) / "run.json"
                 self.assertIs(json.loads(receipt.read_text(encoding="utf-8"))["sent"], True)
+
+    def test_launch_codex_handles_late_weekly_limit_viewer(self):
+        terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE}
+        unstable = self.UNSTABLE_FEATURES_NOTICE.replace("2 of 2", "1 of 2")
+        bypass = self.BYPASS_NOTICE.replace("1 of 1", "2 of 3")
+        weekly = self.WEEKLY_LIMIT_NOTICE.replace("3 of 3", "1 of 1")
+        for frames, keys, accepts in (
+            ([unstable, bypass, self.WEEKLY_LIMIT_NOTICE], ["right", "right", "esc"], True),
+            ([self.BYPASS_NOTICE, weekly], ["esc", "esc"], True),
+            ([self.BYPASS_NOTICE, self.SINGLE_WARNING, weekly], ["esc", "f2", "esc"], True),
+            ([self.BYPASS_NOTICE, weekly.replace("weekly limit", "daily limit")], ["esc"], False),
+            ([unstable, bypass, self.UNSTABLE_FEATURES_NOTICE.replace("2 of 2", "3 of 3")],
+             ["right", "right"], False),
+        ):
+            with self.subTest(keys=keys, accepts=accepts), tempfile.TemporaryDirectory() as directory:
+                frames = iter(frames)
+                operations = []
+
+                def respond(command, *args):
+                    if command == "get":
+                        return {**terminal, **self.WORKING} if operations[-1:] == ["send"] else terminal
+                    if command == "read":
+                        return self.screen(next(frames, self.READY))
+                    operations.append(args[-1] if command == "keys" else command)
+                    return {"started": True}
+
+                if accepts:
+                    self.launch_codex(directory, respond, trust_hooks=True, task="$task-next")
+                else:
+                    with self.assertRaisesRegex(SystemExit, "task withheld.*F2"):
+                        self.launch_codex(directory, respond, trust_hooks=True, task="$task-next")
+                self.assertEqual(operations, [*keys, "send"] if accepts else keys)
+
+    def test_late_weekly_limit_warning_during_startup_turn_one_recheck(self):
+        terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE, "turn": 1}
+        ready = "  >_ OpenAI Codex (v0.172.0)\n\n" + self.READY
+        weekly = self.WEEKLY_LIMIT_NOTICE.replace("3 of 3", "1 of 1")
+        frames = iter([self.BYPASS_NOTICE, ready, weekly])
+        operations = []
+
+        def respond(command, *args):
+            if command == "get":
+                return {**terminal, **self.WORKING} if operations[-1:] == ["send"] else terminal
+            if command == "read":
+                return self.screen(next(frames, ready))
+            operations.append(args[-1] if command == "keys" else command)
+            return {"started": True}
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.launch_codex(directory, respond, trust_hooks=True, task="$task-next")
+        self.assertEqual(operations, ["esc", "esc", "send"])
 
     def test_launch_codex_holds_unrecognized_or_unapproved_weekly_warning(self):
         terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE}
@@ -4150,9 +4277,10 @@ class CodexSendTests(DispatchTestCase):
              ["f2"], "terminal identity changed"),
             ("changed turn before Esc", True, self.SINGLE_WARNING,
              [terminal, {}, self.screen(self.BYPASS_NOTICE), {**terminal, "turn": 1}], ["f2"], "F2"),
-            ("warning after Esc", True, self.SINGLE_WARNING,
-             [terminal, {}, self.screen(self.BYPASS_NOTICE), terminal, {}, self.screen(self.SINGLE_WARNING)],
-             ["f2", "esc"], "F2"),
+            ("bypass warning after Esc", True, self.SINGLE_WARNING,
+             [terminal, {}, self.screen(self.BYPASS_NOTICE), terminal, {}, self.screen(self.SINGLE_WARNING),
+              terminal, {}, self.screen(self.BYPASS_NOTICE)],
+             ["f2", "esc", "f2"], "F2"),
             ("failure after Esc", True, self.SINGLE_WARNING,
              [terminal, {}, self.screen(self.BYPASS_NOTICE), terminal, {}, self.screen(failure)],
              ["f2", "esc"], "/hooks"),
@@ -4637,6 +4765,7 @@ class CodexSendTests(DispatchTestCase):
             receipt.write_text(json.dumps(run), encoding="utf-8")
             args = SimpleNamespace(address="t7", message="a task", run=receipt)
             fields = {**DispatchReceiptTests.FIELDS, "Review transfer approval (verbatim)": grant}
+            del fields["Review transfer approval (standing)"]
             block = DispatchReceiptTests.BLOCK.replace(
                 json.dumps(DispatchReceiptTests.FIELDS, ensure_ascii=False, indent=2),
                 json.dumps(fields, ensure_ascii=False, indent=2),

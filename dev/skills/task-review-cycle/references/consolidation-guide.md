@@ -230,8 +230,8 @@ REPORT_JSON
 ```
 
 After all required reviews and final gates pass on the current PR head, pass `status: ready`
-with `--pause` when pausing before merge, or pass `status: working` when continuing into merge. A continuing child
-waits for the helper to write `working` with `phase: merge` before starting the merge, so the parent
+with `--pause` when pausing before merge. To continue, pass `status: working` and `phase: merge`.
+Wait for the helper to write `working` with `phase: merge` before starting the merge, so the parent
 keeps watching for the final outcome. If the user or authorized home session explicitly releases
 a dispatch pre-merge stop, pass `--resume-merge` with the `working` report. The option applies to
 the report and still requires the archived merge authority. If a gate fails or the child stops
