@@ -113,15 +113,12 @@ sides, or to grant that child a scoped resolve-and-push phase. A rebase-only rep
 
 ## Home merges a child PR
 
-Verify the original user grant authorizes the home session to merge the exact repository
-and PR under the handoff limits. If the child's archived contract is `pr-only`, preserve it.
-Archive the home grant with `cycle_state.py save` from a separate home-owned feature branch in
-the target repo. Scope that contract to the repository, PR and feature branch to be merged and
-record the verified grant with `base-merge` as its allowed action.
-
-Before merging, match the live PR to that scope and apply the review and CI checks in
-`SKILL.md` → *Push and merge*. Merge one PR at a time. A behind branch is resynced by its child per *Resync a pushed child PR*, which keeps the push fast-forward, and squash-merging the PR keeps that sync commit off the base.
-In the target repo, run `cycle_state.py authorize --branch
-<home-contract-branch> --action base-merge` per
-`../../task-next/references/git-authorization.md` → *Check before execution*. On GitHub, pass the
-same checked SHA to `gh pr merge --match-head-commit` and use the merge strategy the user granted.
+The child's archived contract is the merge authority: the home session creates no contract,
+branch or worktree of its own. Before merging, match the live PR to the child's repository and
+feature branch and apply the review and CI checks in `SKILL.md` → *Push and merge*. Merge one PR at
+a time. A behind branch is resynced by its child per *Resync a pushed child PR*, which keeps the push fast-forward, and squash-merging the PR keeps that sync commit off the base.
+Then, from the child's worktree or clone (the archive lives in its git common dir), run
+`cycle_state.py authorize --branch <child-feature-branch> --action base-merge` per
+`../../task-next/references/git-authorization.md` → *Check before execution*. A denial, such as a
+`pr-only` contract, stands: report it and do not merge. On GitHub, pass the checked SHA to
+`gh pr merge --match-head-commit` and use the merge strategy the user granted.
