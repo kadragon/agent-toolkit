@@ -1,0 +1,21 @@
+case	phase	provider	status	elapsed_s	input_reported	cache_read	cache_write	output	total_from_counters
+docs	general	Claude	complete	18.42	6	75582	21556	527	97671
+docs	general	Codex	complete; zeroed counters	16.37	NA	NA	NA	NA	NA
+docs	general	Antigravity	quota-exhausted	6.69	NA	NA	NA	NA	NA
+docs	advisory	Claude	prose-only skip	0.02	NA	NA	NA	NA	NA
+docs-repair	general	Claude	complete	14.8	6	75638	21968	372	97984
+docs-repair	general	Codex	complete; zeroed counters	18.18	NA	NA	NA	NA	NA
+docs-repair	general	Antigravity	quota-exhausted	6.27	NA	NA	NA	NA	NA
+docs-repair	advisory	Claude	prose-only skip	0.02	NA	NA	NA	NA	NA
+f02	general	Claude	complete	22.6	10	164232	32000	1679	197921
+f02	general	Codex	complete; zeroed counters	88.25	NA	NA	NA	NA	NA
+f02	general	Antigravity	quota-exhausted	8.27	NA	NA	NA	NA	NA
+f02	advisory	Claude	complete	16.04	12	192901	26593	1606	221112
+f07	general	Claude	complete	36.73	6	80535	27644	1644	109829
+f07	general	Codex	complete; zeroed counters	75.72	NA	NA	NA	NA	NA
+f07	general	Antigravity	quota-exhausted	8.29	NA	NA	NA	NA	NA
+f07	advisory	Claude	complete	13.28	8	117971	26100	999	145078
+f08	general	Claude	complete	50.59	8	123041	31311	2843	157203
+f08	general	Codex	complete; zeroed counters	117.92	NA	NA	NA	NA	NA
+f08	general	Antigravity	quota-exhausted	7.46	NA	NA	NA	NA	NA
+f08	advisory	Claude	complete	25.24	14	224604	23380	2415	250413
