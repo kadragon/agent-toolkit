@@ -114,8 +114,8 @@ sides, or to grant that child a scoped resolve-and-push phase. A rebase-only rep
 ## Home merges a child PR
 
 The child's archived contract is the merge authority: the home session creates no contract,
-branch or worktree of its own. Before merging, match the live PR to the child's repository and
-feature branch and apply the review and CI checks in `SKILL.md` → *Push and merge*. Merge one PR at
+branch or worktree of its own. Before merging, match the live PR's number, base branch and head branch to the exact repository
+and PR the original user grant covers, and apply the review and CI checks in `SKILL.md` → *Push and merge*. Merge one PR at
 a time. A behind branch is resynced by its child per *Resync a pushed child PR*, which keeps the push fast-forward, and squash-merging the PR keeps that sync commit off the base.
 Then, from the child's worktree or clone (the archive lives in its git common dir), run
 `cycle_state.py authorize --branch <child-feature-branch> --action base-merge` per
