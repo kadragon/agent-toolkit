@@ -115,17 +115,22 @@ Via `~/.claude/settings.json`:
 ### Codex
 
 Codex loads skills from `~/.agents/skills/<name>`. Link them from a local checkout under bare
-names (`$task-next`, `$dispatch`); a `git pull` in the checkout updates them:
+names (`$task-next`, `$dispatch`). Keep the checkout on the default branch, and rerun the loop
+after a `git pull` that adds or renames a skill (remove any dangling link):
 
 ```bash
 git clone https://github.com/kadragon/agent-toolkit.git
+mkdir -p ~/.agents/skills || exit 1
 for dir in "$PWD"/agent-toolkit/dev/skills/*/ "$PWD"/agent-toolkit/prod/skills/*/; do
   ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"
 done
 ```
 
-Register the three `guard` hooks (`guard/hooks.json`) in your Codex hooks configuration, pointing at
-the checkout's `guard/hooks/`, and review them once with `/hooks`.
+Coming from `codex plugin add`? Remove `dev@kadragon`, `prod@kadragon` and `guard@kadragon` with
+`codex plugin remove <name>` so the plugin copy does not duplicate the links.
+
+Register the three `guard` hooks (`guard/hooks.json`) in your Codex hooks configuration and review
+them once with `/hooks`. Their commands read `PLUGIN_ROOT`: set it to the checkout's `guard/` directory.
 
 Install only ✅/⚠️ skills from the tables above.
 

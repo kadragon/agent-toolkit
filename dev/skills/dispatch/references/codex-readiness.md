@@ -3,10 +3,13 @@
 ## Skills and hooks
 
 Codex children load skills from `~/.agents/skills/<name>`, linked from the local agent-toolkit
-checkout under bare names (`$task-next`, `$dispatch`). Link once; a `git pull` in the checkout
-updates every later child, with no plugin cache to refresh or pin:
+checkout under bare names (`$task-next`, `$dispatch`). A `git pull` in the checkout updates every
+later child, with no plugin cache to refresh or pin; rerun the loop after a pull that adds or renames
+a skill. Live children read the checkout directly, so keep it on the default branch and do not
+switch branches in it during a wave (use a dedicated clone for that).
 
 ```sh
+mkdir -p ~/.agents/skills || exit 1
 for dir in "<checkout>"/dev/skills/*/ "<checkout>"/prod/skills/*/; do
   ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"
 done
@@ -15,10 +18,15 @@ done
 Do not also install `dev@kadragon` or `prod@kadragon` in Codex: the plugin copy would shadow
 or duplicate the linked skills (`codex plugin remove <plugin>`). Claude keeps the plugin.
 
-The guard hooks (`commit-guard`, `memory-guard`, `session-start`) reach Codex through the home
-repo's `global/codex-hooks.json`, which points at the checkout's `guard/hooks/`. Dispatch no
-longer inspects the plugin cache or the hook inventory, so a child without them runs unguarded:
-check the home's hook sync before a wave.
+The guard hooks (`commit-guard`, `memory-guard`, `session-start`) reach Codex through the hooks
+configuration the README's *Codex* section describes (the author's home repo syncs them from
+`global/codex-hooks.json`). Dispatch no longer inspects the plugin cache or the hook inventory, so
+a child without them runs unguarded: check the hook sync before a wave.
+
+A pinned wave created by an earlier release cannot be released by this one. Close its children
+with `collect --close`, then delete the wave directory (its receipt, snapshot and private `home`,
+which may hold file-backed credentials) by hand, and drop `ref` from `[marketplaces.kadragon]` in
+`config.toml` if an earlier pin left one.
 
 ## Approval checks before a wave
 

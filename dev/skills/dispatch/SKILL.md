@@ -14,12 +14,13 @@ description: >-
 A home repo keeps a registry of other repos in its own `repos/*.md`. The model invokes
 dispatch from that home session. The target repo runs the work: the user-invoked `task-next`
 and `task-new` use the current directory's Git state and queue, so give the child session
-the command as its first message. With the dev plugin installed in the child, Claude uses
-slash commands and Codex uses `$task-next` and `$task-new`. Step 3 picks the CLI.
+the command as its first message. Claude children use the dev plugin's slash commands; Codex
+children use `$task-next` and `$task-new` from the linked skills in
+[Skills and hooks](references/codex-readiness.md#skills-and-hooks). Step 3 picks the CLI.
 
 `scripts/dispatch.py` reads task-next's pick, launches the child, and collects its result.
-Replace `<dispatch>` with the directory containing the installed `SKILL.md`. If a live plugin
-update removes that directory, resolve the current installed path before the next command.
+Replace `<dispatch>` with the directory containing the installed `SKILL.md`. If a plugin update
+removes that directory, resolve the current installed path before the next command.
 Keep the receipt and address of the existing child.
 
 ## 1. Resolve the repo
@@ -147,8 +148,6 @@ The first message travels as a `claude` argument, so it arrives with the launch.
 `dispatch.py peek <receipt>` that the skill loaded (`Read SKILL.md
 (dev:task-next skill)` or the like). A trust dialog on a repo never opened before blocks it —
 answer that with `hc keys <address> down enter` only after telling the user.
-
-Codex children use the skills and guard hooks described in [Skills and hooks](references/codex-readiness.md#skills-and-hooks).
 
 ```sh
 python3 -I "<dispatch>/scripts/dispatch.py" launch --cli codex --model <codex family> \

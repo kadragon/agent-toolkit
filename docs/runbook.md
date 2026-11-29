@@ -28,7 +28,7 @@ Link the checkout's skills into `~/.agents/skills` under bare names; hooks and t
 the README's *Codex* section.
 
 ```bash
-for dir in "$PWD"/dev/skills/*/ "$PWD"/prod/skills/*/; do ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"; done
+mkdir -p ~/.agents/skills && for dir in "$PWD"/dev/skills/*/ "$PWD"/prod/skills/*/; do ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"; done
 ```
 
 ## Validate
