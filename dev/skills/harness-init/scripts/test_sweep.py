@@ -28,6 +28,7 @@ class SweepTests(unittest.TestCase):
             'if sys.argv[1] == "create":\n'
             '    item, = json.load(sys.stdin)["items"]\n'
             '    assert item["title"] == "[HARNESS] " + item["body"]\n'
+            '    assert item["labels"] == ["p2"]\n'
             'print(\'{"edit_file":"backlog.md"}\')\n',
             encoding="utf-8",
         )

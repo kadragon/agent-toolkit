@@ -181,8 +181,10 @@ def case_blocking_scope_and_failure_field(tmp):
     flat = " ".join(prompt.split())
     check("scoped to actionable defects and touched pre-existing bugs",
           "actionable defects introduced or worsened by the diff and concrete pre-existing bugs" in flat)
-    check("schema distinguishes introduced P2", '"severity":"P0"|"P1"|"P2"|"pre_existing",' in flat)
+    check("schema accepts introduced P2 and P3", '"severity":"P0"|"P1"|"P2"|"P3"|"pre_existing",' in flat)
     check("introduced P2 stays in the PR", "introduced P2 as in-PR fixes or advisory PR comments without issue filing" in flat)
+    check("concrete P3 asks for exposure evidence",
+          "For concrete P3 defects, name the everyday path or cite evidence from real use" in flat)
     check("pre-existing edge cases without exposure stay in PR comments",
           "everyday path with its failing condition or cite reproduction evidence from real use" in flat
           and "With neither, treat the bug as a PR comment only." in flat)
@@ -190,7 +192,7 @@ def case_blocking_scope_and_failure_field(tmp):
     check("schema carries a failure field", '"failure":"' in flat, prompt[:800])
     check("failure is defined as a concrete demonstration", "how to show it fails" in flat, prompt[:800])
     check("passthrough never drops a blocking finding", "never re-rank, re-judge, merge, summarize or drop a blocking finding" in flat, prompt[:1600])
-    check("passthrough includes actionable P2", "Include actionable P2 findings as well." in flat)
+    check("passthrough includes actionable P2 and P3", "Include actionable P2 and P3 findings as well." in flat)
     check("regular review excludes comment rules", '"source":"comments"' not in prompt and "## Keep list" not in prompt)
 
 

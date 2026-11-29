@@ -6,11 +6,15 @@ Use the route selected by `security-overview.md` § 2-1.
   and suggested fix. Point to `/dev:task-new` with the kind and number. Skip all queue writes,
   including cleanup when no alerts are open.
 - **Private GitHub issues:** use the remediation text below for the title and describe the action
-  in the body. Include the alert kind and source number. File one `security` issue per alert with
-  `queue_backend.py create`. For example, a Dependabot alert numbered 42 uses this item:
+  in the body. Include the alert kind and source number. File one issue per alert with
+  `queue_backend.py create` and label it `security` plus one priority. Map CRITICAL to `p0`,
+  HIGH to `p1`, MODERATE to `p2`, and LOW to `p3`. For code scanning, normalize severity
+  per [API patterns](api-patterns.md#severity-mapping) first. Use `p0` for an open secret
+  scanning alert because the credential needs revocation. Default unclassified Dependabot or
+  code scanning alerts to `p2`. For example, a HIGH Dependabot alert numbered 42 uses this item:
 
   ```json
-  {"key":"gh-alert/dependabot/42","title":"[FIX] Upgrade the affected dependency","body":"Dependabot alert #42. Upgrade to the patched version.","labels":["security"]}
+  {"key":"gh-alert/dependabot/42","title":"[FIX] Upgrade the affected dependency","body":"Dependabot alert #42. Upgrade to the patched version.","labels":["security","p1"]}
   ```
 
   The backend appends `<!-- gh-alert: dependabot/42 -->` on its own final line and reuses a matching

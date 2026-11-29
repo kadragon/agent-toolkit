@@ -3210,6 +3210,20 @@ def run_github_write_tests(tmp: str, git) -> None:
                 and any(re.fullmatch(r"color=[0-9A-F]{6}", a) for a in call),
                 f"bootstrap sends a description and color when creating {label}")
 
+    gh = _FakeGitHub()
+    review_drafts = [
+        {"key": "review-parent", "title": "[DEBT] Review follow-ups — PR #7", "labels": ["review", "p3"]},
+        {"key": "review-p3", "title": "[FIX] Correct the status text", "parent_key": "review-parent",
+         "labels": ["review", "p3", "someday"]},
+        {"key": "review-decision", "title": "[FIX] Retire the old reader", "parent_key": "review-parent",
+         "body": "Needs decision: choose a rollout strategy", "labels": ["review", "p1", "needs-decision"]},
+    ]
+    _, out = handle("create", dict(req, items=review_drafts), {ENV_VAR: "github"}, gh)
+    _assert(len(out["created"]) == 3 and all(
+        gh.issues[n]["labels"] == {QUEUE_LABEL, *item["labels"]}
+        for n, item in enumerate(review_drafts, start=1)
+    ), "review drafts retain their source, priority and scheduling labels")
+
     gh = _FakeGitHub(private=True)
     installed_sweep = [
         {"key": "sweep:" + hashlib.sha256(body.encode("utf-8")).hexdigest(), "title": body[:256], "body": body,
@@ -3236,8 +3250,8 @@ def run_github_write_tests(tmp: str, git) -> None:
             "publish can finish a pre-triage draft without changing its title or labels")
 
     alerts = [
-        {"key": f"gh-alert/{kind}/7", "title": f"[FIX] Review {kind} alert #7", "labels": ["security"]}
-        for kind in ("dependabot", "code-scanning", "secret-scanning")
+        {"key": f"gh-alert/{kind}/7", "title": f"[FIX] Review {kind} alert #7", "labels": ["security", priority]}
+        for kind, priority in (("dependabot", "p1"), ("code-scanning", "p2"), ("secret-scanning", "p0"))
     ]
     alert_req = dict(req, items=alerts)
     gh = _FakeGitHub()
@@ -3298,10 +3312,10 @@ def run_github_write_tests(tmp: str, git) -> None:
     _assert([i["reused"] for i in out["created"]] == [True, False, False]
             and gh.issues[1]["labels"] == {"security"} and len(gh.issues) == 3,
             "private filing reuses a closed issue by its final marker and ignores an earlier quoted marker")
-    _assert(all(gh.issues[n]["labels"] == {QUEUE_LABEL, "security"}
+    _assert(all(gh.issues[n]["labels"] == {QUEUE_LABEL, "security", priority}
                 and gh.issues[n]["body"].endswith(f"<!-- gh-alert: {kind}/7 -->")
-                for n, kind in ((2, "code-scanning"), (3, "secret-scanning"))),
-            "new issues carry the security label and the kind/number marker")
+                for n, kind, priority in ((2, "code-scanning", "p2"), (3, "secret-scanning", "p0"))),
+            "new issues carry the security label, priority and kind/number marker")
     gh.calls.clear()
     _, out = handle("create", alert_req, {ENV_VAR: "github"}, gh)
     _assert(all(i["reused"] for i in out["created"]) and len(out["created"]) == 3
@@ -3330,9 +3344,9 @@ def run_github_write_tests(tmp: str, git) -> None:
     gh = _FakeGitHub()
     existing = gh.add("[FEAT] earlier ticket", "<!-- queue-key: old -->")
     items = [
-        {"key": "t1", "title": "[FEAT] schema", "body": "Source: docs/design/x.md", "labels": []},
-        {"key": "t2", "title": "[FEAT] reader", "body": "", "labels": ["someday"], "blocked_by": ["t1"]},
-        {"key": "t3", "title": "[FIX] both", "blocked_by": ["t1", "t2", f"#{existing}", "old"]},
+        {"key": "t1", "title": "[FEAT] schema", "body": "Source: docs/design/x.md", "labels": ["p2"]},
+        {"key": "t2", "title": "[FEAT] reader", "body": "", "labels": ["p3", "someday"], "blocked_by": ["t1"]},
+        {"key": "t3", "title": "[FIX] both", "labels": ["p1"], "blocked_by": ["t1", "t2", f"#{existing}", "old"]},
     ]
     code, out = handle("create", dict(req, items=items), {ENV_VAR: "github"}, gh)
     refs = {c["key"]: c["ref"] for c in out["created"]}
@@ -3343,7 +3357,7 @@ def run_github_write_tests(tmp: str, git) -> None:
             "batch keys, an existing ref and a known queue-key resolve; a blocker named twice is added once")
     _assert(gh.issues[2]["body"].endswith("<!-- queue-key: t1 -->") and gh.issues[2]["body"].startswith("Source:"),
             "the queue-key marker is appended to the body")
-    _assert(gh.issues[3]["labels"] == {QUEUE_LABEL, "someday"} and "someday" in gh.labels,
+    _assert(gh.issues[3]["labels"] == {QUEUE_LABEL, "p3", "someday"} and "someday" in gh.labels,
             "label bootstrap: a missing label is created before filing")
     _assert(not any(c[:4] == ["api", "--method", "POST", "repos/owner/repo/labels"]
                     and "name=task-queue" in c for c in gh.calls), "an existing label is never re-created")

@@ -283,13 +283,14 @@ late results and unapplied advisory comment findings.
 
 | Finding | Disposition |
 | --- | --- |
-| P3, a nit, or an unapplied `comments` finding | At most a PR comment. The `comments` source uses a placeholder severity. |
+| Nit or unapplied `comments` finding | At most a PR comment. The `comments` source uses a placeholder severity. |
+| Verified P3 defect | On GitHub, file as `someday` if it occurs on an everyday path or has reproduction evidence from real use. Otherwise leave a PR comment. On the file queue, use the PR comment route. |
 | P2 introduced or worsened by this branch | Fix in this PR with explicit approval for the in-scope fix. Otherwise leave a PR comment. `--auto` applies to the blocking gate. |
 | Verified pre-existing defect above P3 | File only if it occurs on an everyday path or has reproduction evidence from real use. Otherwise leave a PR comment. |
 | P0/P1 introduced or worsened by this branch | Apply the blocking gate. Preserve the existing queue route when scope, the review window, or withdrawal of a failed fix under *Fix rounds and re-review* defers the finding. |
 | Other advisory findings | At most a PR comment. |
 
-For a pre-existing defect, name the everyday command or workflow and explain why the failing
+For a pre-existing or P3 defect, name the everyday command or workflow and explain why the failing
 condition occurs during ordinary use, or cite a real incident, user report, or reproduction
 from actual use. A synthetic test or a hypothetical supported input can establish the
 defect. Eligibility also requires evidence of exposure or an everyday path.
@@ -310,25 +311,32 @@ before filing ordinary findings. Withhold a matching finding unless this cycle's
 meets the entry's re-file bar. List each withheld finding and its matching entry in the cycle
 report. Call `create` only with the remaining eligible findings.
 
-- **GitHub:** one finding becomes one issue. Use an allowed title prefix from the queue contract
-  for each finding. For two or more, include a parent `[DEBT] Review follow-ups — PR #N` and set
-  each finding's `parent_key` to the parent's key. Without a PR, use
-  `[DEBT] Review follow-ups — <branch>`. Use a stable review-cycle key (PR number, or the feature
+- **GitHub:** one finding becomes one issue. Start each title with the type from the queue contract,
+  such as `[FIX]` for a defect or `[TEST]` for missing coverage. Set `review` and the finding's
+  priority label (`P0` → `p0`, `P1` → `p1`, `P2` → `p2`, `P3` → `p3`).
+  Use one scheduling label: `needs-decision` for a user decision (with a `Needs decision: <question>`
+  body line), `deferred` for an external wait (with a `Deferred: <reason>` body line), or `someday`
+  for an otherwise unparked P3. When unparked, P3 review issues belong in `someday`.
+  For two or more, file a parent `[DEBT] Review follow-ups — PR #N` (or
+  `[DEBT] Review follow-ups — <branch>` without a PR) with labels `["review", "p3"]`.
+  The parent's low priority lets its eligible children determine how early it ranks, including
+  after late findings are added. Set each finding's `parent_key` to the parent's key.
+  Use a stable review-cycle key (PR number, or the feature
   branch and original reviewed commit for a local cycle), suffix it with the stable finding ID
   for each child or standalone issue, and reserve a distinct key for the parent. The body carries
   the evidence, source tags and file location. Build the batch from all eligible findings in the
   cycle before filing. If a later reclaim takes the total past one, resend the earlier item under
   its original key with the new `parent_key`; `create` reuses and links the issue.
-- **`edit_file`:** append to `backlog.md` (never
-`tasks.md`) under `## Review Backlog`, one `### PR #N — <title> (<date>)` group per cycle (`### <branch> — <commit summary> (<date>)` on the lite or `--no-hub`
-path):
+- **`edit_file`:** append to `backlog.md` under `## Review Backlog`, one
+  `### [DEBT] Review follow-ups — PR #N (<date>)` group per cycle. Use the branch name in place
+  of `PR #N` on the lite or `--no-hub` path.
 
 ```markdown
-- [ ] [debt] <summary> (source: <tag>) — <file:line>
+- [ ] [FIX] <summary> (source: <tag>) — <file:line>
 ```
 
-Tags: `[debt]` code quality · `[doc]` documentation · `[constraint]` missing test or rule ·
-`[harness]` tooling/CI. Append to an existing section and preserve earlier groups.
+Use a queue type prefix appropriate to the work. Append to an existing section and preserve
+earlier groups.
 Mark a verified pre-existing bug `(pre_existing)`.
 
 On private or non-GitHub file queues, use the existing format and flag security findings as
