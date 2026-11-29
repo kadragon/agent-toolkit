@@ -4,7 +4,7 @@ description: >-
   Scan this repo for deepening opportunities — shallow modules whose complexity should
   collapse behind a smaller interface — and queue the ones you pick as work items.
 disable-model-invocation: true
-version: 1.2.0
+version: 1.2.1
 ---
 
 # Repo Architecture
@@ -86,8 +86,8 @@ Two things to settle before queuing, because they decide the ticket's size:
 
 - **Does the seam already vary?** One adapter is a hypothetical seam. If nothing varies across
   it yet, the honest candidate is smaller than it looked.
-- **Is any existing behavior changing?** A pure restructure is `[REFACTOR]`; anything that
-  changes behavior needs its own test and a different tag.
+- **Is any existing behavior changing?** A pure restructure uses `[DEBT]` for a GitHub queue issue
+  and `[REFACTOR]` for a file queue item. A behavior change needs its own test and a different tag.
 
 ## Step 4 — Queue it
 

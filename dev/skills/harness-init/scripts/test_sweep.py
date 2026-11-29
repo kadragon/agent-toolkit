@@ -23,7 +23,14 @@ class SweepTests(unittest.TestCase):
         self.backlog = self.root / "backlog.md"
         self.backlog.write_text("# Queue\n", encoding="utf-8")
         self.backend = self.root / "queue_backend.py"
-        self.backend.write_text('print(\'{"edit_file":"backlog.md"}\')\n', encoding="utf-8")
+        self.backend.write_text(
+            'import json, sys\n'
+            'if sys.argv[1] == "create":\n'
+            '    item, = json.load(sys.stdin)["items"]\n'
+            '    assert item["title"] == "[HARNESS] " + item["body"]\n'
+            'print(\'{"edit_file":"backlog.md"}\')\n',
+            encoding="utf-8",
+        )
         git_local_vars = subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
         self.env = {key: value for key, value in os.environ.items() if key not in git_local_vars}
         self.env.update(

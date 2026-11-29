@@ -1,6 +1,6 @@
 ---
 name: task-next
-version: 2.23.1
+version: 2.24.0
 description: >-
   Pull the next queued item from the repo's queue (backlog.md/tasks.md, or GitHub issues)
   and run the full code cycle: branch,
@@ -136,7 +136,7 @@ REF="<BASE_SHA under --tree, else empty>"
 REQ=$(jq -nc --arg r "$REPO" --arg ref "$REF" \
   '{contract: 1, repo: $r} + (if $ref == "" then {} else {ref: $ref} end)') || exit 1
 jq -c '. + {full_scan: false}' <<<"$REQ" | "$PY" "$QB" list   # fast path, cap 3
-jq -c '. + {full_scan: true}' <<<"$REQ" | "$PY" "$QB" list    # full list, type priority
+jq -c '. + {full_scan: true}' <<<"$REQ" | "$PY" "$QB" list    # full list in backend order
 jq -c '. + {parked: true}' <<<"$REQ" | "$PY" "$QB" list       # .parked[]: blocked/deferred items, Step 2 stop
 ```
 
@@ -156,7 +156,7 @@ must not move the worktree off the queue it was selected from.
 On `backlog`: `tasks.md` `status: open` h1 blocks, then `backlog.md` h2/h3 groups
 with open `- [ ]` items, skipping `[x]`/`[>]`/deferred/blocked items, items another
 `.worktrees/` run has claimed, and anything inside comments or code fences. On the issues backend:
-trusted open queue issues, oldest first, skipping blocked, deferred and claimed ones (a
+trusted open queue issues in triage order, skipping blocked, parked and claimed ones (a
 `.worktrees/*/tasks.md` `## Covers` ref, an open closing PR, an unpushed closing commit); a parent
 issue is one candidate whose items are its eligible sub-issues. **Read `warnings[]` every
 run** (on `backlog`, the candidate script's stderr): a claimed-skip line names each item another worktree holds, by line — relay it, and
@@ -184,15 +184,15 @@ Print every group as `[N] <source>: <title> (<M> items)` (issues backend: `[N] <
 was hidden. The issues backend prints no zero-candidate diagnosis or fast-path truncation note:
 run the parked list before reporting it clear, and offer the full scan whenever the fast path
 shows 3. A group of >8 open items → offer all-or-subset (unattended: take the first 8 open items in
-document order and name the remainder). A group whose every open item is deferred/blocked is not a candidate — surface the
-blocker.
+document order and name the remainder). If every open item in a group is parked, surface the
+blockers.
 
 **All groups blocked → report the blockers, then stop.** Run the parked list and end the report with
 every entry of `parked[]`: the item, its marker (`kind` and `payload`), and one label.
 
 - **agent can clear** — the blocker is work this session can do, such as a check to run or a
   change no queue item covers. Say what the work is.
-- **needs you** — a decision, a credential or access, an external event, or a date. Say what.
+- **needs you** — a `needs-decision` marker, another decision, a credential or access, an external event, or a date. Say what.
 
 Label by the root blocker. An item `blocked by` another queue item inherits that item's label,
 followed down the chain: in an all-blocked stop the named item is itself parked, so it is never

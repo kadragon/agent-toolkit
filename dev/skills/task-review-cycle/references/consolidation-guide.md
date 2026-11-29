@@ -310,9 +310,10 @@ before filing ordinary findings. Withhold a matching finding unless this cycle's
 meets the entry's re-file bar. List each withheld finding and its matching entry in the cycle
 report. Call `create` only with the remaining eligible findings.
 
-- **GitHub:** one finding becomes one issue. For two or more, include a parent
-  `Review follow-ups — PR #N` and set each finding's `parent_key` to the parent's key. Without a PR,
-  use `Review follow-ups — <branch>`. Use a stable review-cycle key (PR number, or the feature
+- **GitHub:** one finding becomes one issue. Use an allowed title prefix from the queue contract
+  for each finding. For two or more, include a parent `[DEBT] Review follow-ups — PR #N` and set
+  each finding's `parent_key` to the parent's key. Without a PR, use
+  `[DEBT] Review follow-ups — <branch>`. Use a stable review-cycle key (PR number, or the feature
   branch and original reviewed commit for a local cycle), suffix it with the stable finding ID
   for each child or standalone issue, and reserve a distinct key for the parent. The body carries
   the evidence, source tags and file location. Build the batch from all eligible findings in the

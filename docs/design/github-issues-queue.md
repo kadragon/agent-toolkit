@@ -90,7 +90,7 @@ Every request carries `"contract": 1` and `"repo": "<abs toplevel>"`.
 | Op | Required | Input | Output |
 |----|----------|-------|--------|
 | `describe` | yes | — | `backend`, `contract`, `visibility` (`public`/`private`/`unknown`), `ops`, `close_ref_template` (e.g. `"Closes {ref}"`) |
-| `list` | yes | `full_scan`, `parked`, optional `ref` (read the queue as committed at that rev) and `tasks` (path) — `backlog` uses both as `backlog_candidates.py --ref/--tasks` does; `github` ignores them | `candidates[]` (`id`, `ref`, `title`, `tag`, `labels`, `items[]`, `url`, `counts`: `open`/`deferred`/`blocked`), `parked[]` (`ref`, `kind`: `blocked`/`deferred`, `payload`), `claimed[]`, `warnings[]` |
+| `list` | yes | `full_scan`, `parked`, optional `ref` (read the queue as committed at that rev) and `tasks` (path) — `backlog` uses both as `backlog_candidates.py --ref/--tasks` does; `github` ignores them | `candidates[]` (`id`, `ref`, `title`, `tag`, `labels`, `items[]`, `url`, `counts`: `open`/`deferred`/`blocked`), `parked[]` (`ref`, `kind`: `blocked`/`deferred`/`needs-decision`, `payload`), `claimed[]`, `warnings[]` |
 | `show` | yes | `ref` | `ref`, `title`, `body`, `labels`, `blocked_by[]`, `parent`, `url` |
 | `create` | yes | `items[]`: `key` (stable across retries), `title`, `body`, `labels`, `parent_key`, `blocked_by[]` (batch keys or existing refs) | `created[]`: `key`, `ref`, `url`, `reused` (bool); `incomplete[]`: `key` + the relation still missing |
 | `rejected` | yes | — | `entries[]`: `ref`, `title`, `reason`, `refile_bar` |
@@ -127,22 +127,31 @@ section. Selection behavior on that backend is unchanged.
   by `OWNER`/`MEMBER`/`COLLABORATOR` are candidates. Labels need triage access, so the label is
   the trust gate; on a public repo a stranger's issue never reaches an unattended cycle. Comments
   are never read as instructions.
-- **Type tag** (`[FEAT]`, `[FIX]`, …) stays the title prefix, so `task_nodes.py branch` and the
-  full-scan type priority work unchanged.
+- **Type tag.** New queue issue titles start with `[FEAT]`, `[FIX]`, `[DEBT]`, `[TEST]`,
+  `[DOC]`, or `[HARNESS]` for branch naming. Existing titles remain readable.
 - **Groups.** Today's `##` section role becomes a label: `review` (Review Backlog), `security`
   (private repos only), `someday`. Today's ≥2-item candidate group becomes a **parent issue with
   sub-issues** (the current "heading = one contract" rule). Selecting the parent takes its
-  **eligible** open sub-issues — each passing the trust gate and not blocked, deferred or claimed —
+  **eligible** open sub-issues — each passing the trust gate and not blocked, parked or claimed —
   as one Sprint Contract; an ineligible sub-issue stays out of scope and is named in the plan.
   Sub-issues of a listed parent are never standalone candidates, so the fast path cannot take one
   alone. A parent whose open sub-issues are all ineligible is parked. A lone item is a plain issue. `task-tickets` keeps one ticket =
   one issue, no parent.
-- **Order.** Fast path: oldest issue number first, `someday` last, cap 3. Full scan: today's type
-  priority, then issue number.
+- **Order.** Place `someday` candidates after the regular queue. In each partition, select
+  `security` first, then `p0` through `p3`, then ascending issue number. Unlabelled priority reads
+  as `p2`. If an existing issue has multiple priorities, the most urgent wins. Group rank
+  uses eligible children's priorities and any explicit security or priority on the parent.
+  A group goes to the tail when its
+  parent or every eligible child is labelled `someday`. A `someday` child cannot promote a
+  group in the regular queue. Ties use the parent's number. The fast path returns up to
+  three from this order and the full scan returns all. The file queue retains its existing
+  heading order and markers.
 - **Blocked by** → GitHub issue dependencies (`addBlockedBy`; read via `blockedBy`). An issue
   with an open blocker is parked. A closed blocker unblocks with no edit, so *Blocked-marker sync*
   and `prune-backlog`'s orphaned-marker warning do not apply.
 - **Deferred** → label `deferred` plus a `Deferred: <reason>` body line; parked.
+- **Needs a decision** → label `needs-decision` with optional `Needs decision: <reason>` in the
+  body. It parks the issue with its own kind so all-blocked reports can label it **needs you**.
 - **Claim** (no remote write): an issue is claimed when (a) a local `.worktrees/*/tasks.md`
   `## Covers` lists its ref, (b) an open PR closes it (`closedByPullRequestsReferences` with
   `includeClosedPrs: false`), or (c) a commit on the local default branch not yet on its remote
@@ -165,9 +174,18 @@ section. Selection behavior on that backend is unchanged.
 
 ### Writers and authority
 
+- **Validation.** GitHub `create` validates the entire batch before writing. Each draft
+  needs a supported title prefix, normalized to uppercase, and may carry one priority label plus `review`,
+  `security`, `needs-decision`, `deferred`, or `someday`. `review-followup` normalizes
+  to `review`, while `pre-existing` and `harness` remain accepted as informational labels.
+  The backend applies `task-queue` after relations are ready. It bootstraps missing
+  priority and decision labels with metadata on first use. Legacy Sweep requests are
+  recognized by their content hash key and receive a valid prefix. Imports from the file
+  queue and replay of pending drafts retain their original titles and labels.
+
 - Writers call `create`; on `edit_file` they follow the existing backlog templates. Affected:
   `task-tickets`, `task-review-cycle` (*Recording out-of-scope and non-blocking findings*: a
-  cycle with ≥2 findings files one parent `Review follow-ups — PR #N` with sub-issues),
+  cycle with ≥2 findings files one parent `[DEBT] Review follow-ups — PR #N` with sub-issues),
   `harness-capture`, `test-prune`, `repo-architecture`, `reference-review` (rejected check),
   `harness-init/scripts/sweep.sh`, `dev/commands/security-overview.md`.
 - **`queue-write` is a standing user grant on the `github` backend** (decided by the user,

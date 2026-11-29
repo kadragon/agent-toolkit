@@ -193,19 +193,23 @@ fi
 CREATE=$(python3 -c '
 import hashlib
 import json
+import re
 import sys
 
-request = {"contract": 1, "repo": sys.argv[1], "queue_limits": sys.argv[2]}
-request["items"] = [
-    {
+def draft(finding):
+    security = finding.lower().startswith("[security]")
+    prefix = "[FIX]" if security else "[HARNESS]"
+    summary = re.sub(r"^\[(?:harness|security)\]:?\s*", "", finding, flags=re.IGNORECASE)
+    return {
         "key": "sweep:" + hashlib.sha256(finding.encode("utf-8")).hexdigest(),
-        "title": finding[:256],
+        "title": (prefix + " " + summary)[:256],
         "body": finding,
-        "labels": ["security"] if finding.lower().startswith("[security]") else [],
+        "labels": ["security"] if security else [],
         "refile_completed": True,
     }
-    for finding in dict.fromkeys(sys.argv[3:])
-]
+
+request = {"contract": 1, "repo": sys.argv[1], "queue_limits": sys.argv[2]}
+request["items"] = [draft(finding) for finding in dict.fromkeys(sys.argv[3:])]
 print(json.dumps(request))
 ' "$REPO" "${AGENT_QUEUE_LIMITS:-none}" "${QUEUE_FINDINGS[@]}")
 RESPONSE=$(printf '%s\n' "$CREATE" | python3 "$QUEUE_BACKEND_SCRIPT" create) || exit 1

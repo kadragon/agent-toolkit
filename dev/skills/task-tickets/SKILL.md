@@ -6,7 +6,7 @@ description: >-
   Sprint Contract, in dependency order. Reuses approved granularity; confirms new slicing decisions. NOT for authoring the design
   doc itself → task-spec. A single trivial task skips this — write one Sprint
   Contract directly.
-version: 1.4.0
+version: 1.4.1
 ---
 
 # To Tickets
@@ -70,7 +70,9 @@ items from approved spec" — queue items on whichever backend the repo resolves
    ```
    - **`github` backend** — each ticket becomes **one issue, no parent**: `key`
      `tickets:<slug>:<n>` (stable, so a re-run reuses issues already filed), `title` the
-     `[type]`-tagged ticket line, `body` the Source / Done when / Approach lines, `labels` `[]`,
+     ticket line with a queue prefix (queue backend contract → *Filing findings*). Convert
+     `[DOCS]` to `[DOC]`, `[REFACTOR]` to `[DEBT]`, and select an allowed prefix by work type
+     for any other unsupported tag. `body` is Source / Done when / Approach, `labels` is `[]`,
      `blocked_by` the keys of its blocking tickets in this batch (or `#N` refs to existing
      issues). Filing runs under the standing `queue-write` grant
      (`../task-next/references/git-authorization.md` → *Queue writes*): no per-run approval,

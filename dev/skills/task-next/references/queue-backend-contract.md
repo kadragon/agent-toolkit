@@ -62,7 +62,7 @@ code (0 / 2, anything else → 1) pass through. Stdout on exit 0 must be one JSO
 
 `candidates[]` entries: `id`, `ref`, `title`, `tag`, `labels`, `items[]`, `url`, and `counts`
 (`open`/`deferred`/`blocked`), in selection order. `parked[]`: `ref`, `kind`
-(`blocked`/`deferred`), `payload`. `claimed[]`: `ref`, `by` (the worktree holding it). A
+(`blocked`/`deferred`/`needs-decision`), `payload`. `claimed[]`: `ref`, `by` (the worktree holding it). A
 `backlog` `list` also returns `rev`: the commit SHA its `ref` resolved to, or `null`.
 With automatic backend selection on GitHub, a historical file `show` or `rejected` request
 reads that snapshot even when it has no open items. An explicit backend override still applies.
@@ -102,6 +102,8 @@ For GitHub, the standing grant in `git-authorization.md` → *Queue writes* cove
 In a standalone run, pass `no-queue-write` if the user expressly forbade queue writes.
 Report created refs, incomplete relations and pending keys with their `pending_path`. Let
 `create` manage the failure-only store. An error or unsupported op is never an `edit_file` response.
+For GitHub, choose a title prefix and labels from *Triage validation* below. Convert commit tags
+such as `[DOCS]` and `[REFACTOR]` to the queue's `[DOC]` and `[DEBT]` respectively.
 
 Before persisting a security finding, read `describe` with `"verify_visibility": true`. On
 public repositories, keep the finding out of queue items, file edits and pending drafts. Hold
@@ -136,7 +138,8 @@ guide for the draft advisory route.
   gives its raw lines as `body`, its text without markers as `title`, its
   `*(blocked by: …)*` payloads as `blocked_by`, and its heading as `parent`.
 - `create` answers `{"edit_file": "backlog.md"}`: the caller writes the item by hand with the
-  existing templates (`harness-init/references/backlog-template.md`).
+  existing templates (`harness-init/references/backlog-template.md`). File queues retain their
+  heading order and markers and have no triage labels or GitHub title validation.
 - `rejected` reads the plain bullets under `## Rejected — do not re-file`
   (`- **<title>** — <reason>. Re-file only with <bar>.`) into `title` / `reason` / `refile_bar`.
 
@@ -154,14 +157,18 @@ hard error (exit 1, naming `gh auth login`) on a read, never a `backlog.md` fall
 - **Refs.** `#N` for this repo, `owner/name#N` for a linked issue elsewhere.
 - **Groups.** An open sub-issue of a queue issue is never a standalone candidate. A queue issue
   with open sub-issues is one candidate whose `items[]` are its eligible sub-issues' titles —
-  each a same-repo queue item that is not claimed, blocked or deferred — with `item_refs[]`
+  each a same-repo queue item that is not claimed, blocked or parked by label — with `item_refs[]`
   (parallel refs) and `excluded[]` (`ref`, `reason`) naming the rest. `counts` cover every open
-  sub-issue. A lone issue carries itself: `items` `[title]`, `item_refs` `[ref]`. A parent with no
-  eligible sub-issue is parked (`deferred` when every non-claimed one is deferred, else
-  `blocked`), or left out when all are claimed. `tag` is the `[TYPE]` title prefix the items share.
+  sub-issue, with `counts.deferred` covering both parking labels. A lone issue carries itself:
+  `items` `[title]`, `item_refs` `[ref]`. A parent with no eligible sub-issue is left out when
+  all are claimed. When all non-claimed children are parked by label, its kind is
+  `needs-decision` if any need a decision or `deferred` otherwise. Its kind is
+  `blocked` for other exclusions. `tag` is the `[TYPE]` title prefix the items share.
 - **Parking.** An open `blockedBy` issue parks it (`blocked`, payload: the open blocker refs); a
-  closed blocker is ignored. Label `deferred` parks it (`deferred`, payload: its `Deferred:
-  <reason>` body line).
+  closed blocker is ignored. Either parking label also parks the issue. `needs-decision` takes
+  precedence over `deferred` if both labels exist. Its kind is `needs-decision` and its payload
+  is the optional `Needs decision: <reason>` body line. For `deferred`, the payload is its
+  `Deferred: <reason>` body line. A missing reason yields an empty payload.
 - **Claims** (`claimed[]`, no remote write): (a) a live `.worktrees/` worktree's
   `## Covers` in its `tasks.md` or an archived contract registered to that worktree
   (this checkout and the main worktree too when the request has `ref`); (b) an open PR in
@@ -169,8 +176,14 @@ hard error (exit 1, naming `gh auth login`) on a read, never a `backlog.md` fall
   (another author's PR is ignored with a warning); (c) a closing keyword in a commit on the local
   default branch not yet on `origin` (`origin/HEAD`, else `origin/main`/`origin/master`;
   unresolvable → a warning, never a failed `list`).
-- **Order.** Issue number ascending, `someday` last; the fast path caps at 3, `full_scan` is
-  uncapped (issues have no h3/h2 kinds, so the backlog's type priority reduces to number order).
+- **Order.** `someday` candidates stay after the regular queue. Within each partition, order by
+  `security` first, then `p0` through `p3`, then issue number ascending. No priority means
+  `p2`, and an existing issue with conflicting priorities uses the most urgent label.
+  A group ranks by the best security and priority pair from its eligible children and any
+  explicit security or priority label on its parent. It ignores `someday` children in the
+  regular queue. A parent labelled `someday` or a group whose
+  eligible children are all `someday` stays in the tail. Ties use the parent's issue number.
+  The fast path caps this order at 3 and `full_scan` returns it uncapped.
 - **Paging.** Every connection selection reads (issues, labels, blockers, sub-issues, closing
   PRs) is paged up to a page limit. Hitting it sets `incomplete: true` with a warning, leaves out
   any issue read only in part, any child whose same-repo parent was unread, and any parent with
@@ -187,8 +200,8 @@ hard error (exit 1, naming `gh auth login`) on a read, never a `backlog.md` fall
 Writes run under the standing `queue-write` grant (`git-authorization.md` → *Queue writes*): no
 per-run approval, in attended and unattended runs alike, and no working-tree change.
 
-- `create` validates every item first (one-line `key` without `-->`, unique in the batch, never
-  its own parent or blocker; `title`; string `body`; `parent_key` and each `blocked_by` entry a
+- `create` validates every item's shape and triage first (one-line `key` without `-->`, unique
+  in the batch, never its own parent or blocker; `title`; string `body`; `parent_key` and each `blocked_by` entry a
   batch key, a known `queue-key`, or `#N` / `owner/name#N`) — a bad request is exit 1 and stores
   nothing. It scans issue bodies for the batch's own and referenced
   `<!-- queue-key: <key> -->` markers on issues filed by trusted authors (open or closed, any
@@ -205,6 +218,17 @@ per-run approval, in attended and unattended runs alike, and no working-tree cha
   offers it half-linked. A relation GitHub refuses lands in `incomplete[]` (`key`, `relation`
   `parent`/`blocked_by`, `ref`, `error`). An issue GitHub refuses as invalid (HTTP 400/422) lands
   there as `relation: "create"` and is not stored — the same draft can never succeed.
+- **Triage validation.** Each new draft title starts with `[FEAT]`, `[FIX]`, `[DEBT]`,
+  `[TEST]`, `[DOC]`, or `[HARNESS]`. The backend trims surrounding whitespace and
+  canonicalizes recognized prefixes to uppercase. Legacy installed Sweep drafts, recognized
+  by their content hash key and original title, get a `[HARNESS]` or `[FIX]` prefix.
+  Labels accept at most one of `p0`–`p3`, plus
+  `review`, `security`, `needs-decision`, `deferred`, and `someday`. Names are normalized
+  to lowercase. `review-followup` is accepted as an alias for `review`. `pre-existing` and
+  `harness` are accepted as legacy metadata with no effect on selection. `task-queue` is
+  managed by the backend. Missing priority and decision labels are bootstrapped with
+  descriptions and colors on first use. Existing labels and titles remain readable. The
+  file-queue import and pending-draft replay preserve legacy titles and labels.
 - **Pending store — failure path only.** Drafts not fully filed — `gh` missing, unauthenticated or
   failing mid-write (the response carries `error`), an `incomplete[]` relation, or
   `"queue_limits": "no-queue-write"` (no remote writes) — are kept by key, bound to the
