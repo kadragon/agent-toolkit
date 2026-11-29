@@ -26,7 +26,7 @@
 #   command stays with the orchestrator, both because --permission-mode plan
 #   forbids it here and because that half is already the orchestrator's job.
 # Usage (advisory): claude-review.sh <base_branch> --comments
-# Output: JSON array on stdout; each run emits either code/contract or comment findings.
+# Output: findings array, or a comments_review status object for an advisory skip.
 
 set -euo pipefail
 
@@ -34,6 +34,32 @@ BASE_BRANCH="${1:?Usage: claude-review.sh <base_branch> [effort | --comments] [s
 SLOT_ID="code-review"
 EFFORT="${2:-}"
 CONTRACT="${3:-}"
+
+prose_only_diff() {
+  local base_commit
+  base_commit=$(git rev-parse --verify --end-of-options "$BASE_BRANCH^{commit}" 2>/dev/null) || return 1
+  git diff --raw -z --no-renames --no-relative --ignore-submodules=none \
+    "$base_commit...HEAD" -- 2>/dev/null | (
+    seen=false
+    while IFS= read -r -d '' entry; do
+      IFS= read -r -d '' path || exit 1
+      case "$entry" in
+        ':100644 100644 '*' M' | ':000000 100644 '*' A' | ':100644 000000 '*' D') ;;
+        *) exit 1 ;;
+      esac
+      case "$path" in
+        *.md) seen=true ;;
+        *) exit 1 ;;
+      esac
+    done
+    [ "$seen" = true ] && [ -z "$entry" ]
+  )
+}
+
+if [ "$EFFORT" = --comments ] && prose_only_diff; then
+  printf '%s\n' '{"comments_review":"skipped","reason":"prose-only committed diff"}'
+  exit 0
+fi
 
 command -v claude >/dev/null 2>&1 || { echo "ERROR: claude CLI not found" >&2; exit 1; }
 

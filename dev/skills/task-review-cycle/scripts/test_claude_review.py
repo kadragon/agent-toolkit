@@ -33,6 +33,7 @@ Run: python3 dev/skills/task-review-cycle/scripts/test_claude_review.py
 
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -207,6 +208,78 @@ def case_comment_rules_reach_prompt(tmp):
           "Sprint Contract:" not in prompt and "All these findings are advisory" in prompt)
 
 
+def case_comments_routes_committed_diffs(tmp):
+    print("\ncase: skip comments only for a committed Markdown-only diff")
+    repo = tmp / "comment-routes"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "core.hooksPath=/dev/null", *args],
+            cwd=repo, check=True, timeout=60,
+        )
+
+    pilot = SCRIPT.parent.parent / "evals" / "review-recall" / "routing-pilot.py"
+    fixtures = runpy.run_path(str(pilot))["SYNTHETIC"]
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "Base")
+    git("branch", "base")
+
+    def commit_fixture(case):
+        name, contents, _ = fixtures[case]
+        (repo / name).write_text(contents, encoding="utf-8")
+        git("add", "--", name)
+        git("commit", "-qm", case)
+
+    def check_comments_run(label, base="base"):
+        proc, prompt = run(repo, [base, "--comments"], stdout=envelope("[]"))
+        check(label, proc.returncode == 0 and proc.stdout.strip() == "[]" and
+              '"source":"comments"' in prompt, proc.stdout + proc.stderr)
+
+    check_comments_run("empty diff keeps the pass")
+    commit_fixture("docs")
+    git("branch", "docs")
+    (repo / "uncommitted.py").write_text("# Working-tree input is outside the committed diff.\n")
+    git("add", "uncommitted.py")
+    proc, prompt = run(repo, ["base", "--comments"], stdout=envelope("[]"))
+    check("prose-only diff reports an advisory skip before calling Claude",
+          proc.returncode == 0 and proc.stdout.strip() ==
+          '{"comments_review":"skipped","reason":"prose-only committed diff"}' and not prompt,
+          proc.stdout + proc.stderr)
+    git("rm", "-qf", "--", "uncommitted.py")
+    proc, prompt = run(repo, ["base", "", CONTRACT], stdout=envelope("[]"))
+    check("primary review still invokes code and contract grading on prose-only diffs",
+          proc.returncode == 0 and 'Skill "code-review"' in prompt and CONTRACT in prompt)
+    check_comments_run("unresolvable base keeps the pass", "missing-ref")
+
+    commit_fixture("comments")
+    check_comments_run("pilot prose and comment-impact fixtures together keep the pass")
+    check_comments_run("pilot comment-impact fixture alone keeps the pass", "docs")
+
+    (repo / "Makefile").write_text("# An extensionless path cannot be classified as prose.\n")
+    git("add", "Makefile")
+    git("commit", "-qm", "Unknown path")
+    check_comments_run("unknown path keeps the pass", "HEAD^")
+
+    (repo / "link.md").symlink_to("Makefile")
+    git("add", "link.md")
+    git("commit", "-qm", "Non-regular Markdown path")
+    check_comments_run("Markdown symlink keeps the pass", "HEAD^")
+
+    git("mv", "export_count.py", "export_count.md")
+    git("commit", "-qm", "Rename source to Markdown")
+    check_comments_run("rename across source and Markdown keeps the pass", "HEAD^")
+
+    name = "notes.py\ncontinued.md"
+    (repo / name).write_text("# Notes\n", encoding="utf-8")
+    git("add", "--", name)
+    git("commit", "-qm", "Add Markdown with a newline in the path")
+    proc, prompt = run(repo, ["HEAD^", "--comments"], stdout=envelope("[]"))
+    check("NUL-delimited parsing handles a Markdown path containing a newline",
+          proc.returncode == 0 and '"comments_review":"skipped"' in proc.stdout and not prompt)
+
+
 def case_repo_guidance_is_loaded_once(tmp):
     print("\ncase: let the built-in load REVIEW.md first")
     subprocess.run(["git", "init", "-q", str(tmp)], check=True)
@@ -361,6 +434,7 @@ def main():
             case_contract_reaches_prompt,
             case_contract_is_not_executed,
             case_comment_rules_reach_prompt,
+            case_comments_routes_committed_diffs,
             case_missing_comment_rules_exits_nonzero,
             case_bare_name_from_own_folder,
             case_effort_reaches_prompt,
