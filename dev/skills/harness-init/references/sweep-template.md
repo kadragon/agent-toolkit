@@ -21,6 +21,10 @@ modules together when upgrading. A launcher can instead set `AGENT_QUEUE_BACKEND
 absolute bundled script path. Both routes need `python3` on PATH. On GitHub, use an authenticated
 owner, member or collaborator account so the queue can select the issues it files.
 
+The new `CREATE` request titles use `[HARNESS]` for ordinary findings and `[FIX]` for
+security findings. The GitHub backend recognizes requests from existing copies of
+`tools/sweep.sh`. When refreshing that block, keep the project's adapted checks.
+
 Sweep calls `queue_backend.py create` under the standing grant, reports issue refs and
 failure-path pending drafts, and uses its existing `## Sweep` section format on `edit_file`.
 Set `AGENT_QUEUE_LIMITS=no-queue-write` for a run whose contract expressly forbids issue writes.

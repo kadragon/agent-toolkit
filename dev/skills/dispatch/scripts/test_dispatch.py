@@ -3524,6 +3524,12 @@ class CodexSendTests(DispatchTestCase):
         "  /tmp/Codex Config/config.toml.\n\n"
         f"{WARNING_CONTROLS}"
     )
+    WEEKLY_LIMIT_NOTICE = (
+        "  Warnings · 3 of 3 · Warning\n\n"
+        "  Heads up, you have less than 25% of your weekly limit left.\n"
+        "  Run /status for a breakdown.\n\n"
+        f"{WARNING_CONTROLS}"
+    )
     HOOK_REVIEW = (
         "  Hooks need review\n  2 hooks are new or changed.\n\n"
         "› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n"
@@ -3870,6 +3876,61 @@ class CodexSendTests(DispatchTestCase):
                         send(SimpleNamespace(address="t7", message="$task-next", run=receipt))
                 self.assertEqual(operations, ["esc", "send"] if already_open else ["f2", "esc", "send"])
                 self.assertIs(json.loads(receipt.read_text(encoding="utf-8"))["sent"], True)
+
+    def test_launch_codex_accepts_weekly_limit_warning_on_each_page(self):
+        terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE}
+        unstable = self.UNSTABLE_FEATURES_NOTICE.replace("2 of 2", "1 of 3")
+        bypass = self.BYPASS_NOTICE.replace("1 of 1", "2 of 3")
+        weekly = self.WEEKLY_LIMIT_NOTICE
+        for pages in (
+            (unstable, bypass, weekly),
+            (unstable, weekly.replace("3 of 3", "2 of 3").replace("25%", "10%"), bypass.replace("2 of 3", "3 of 3")),
+            (weekly.replace("3 of 3", "1 of 3"), unstable.replace("1 of 3", "2 of 3"), bypass.replace("2 of 3", "3 of 3")),
+        ):
+            with self.subTest(pages=pages), tempfile.TemporaryDirectory() as directory:
+                frames = iter([self.SINGLE_WARNING.replace("1 warning", "3 warnings"), *pages])
+                operations = []
+
+                def respond(command, *args):
+                    if command == "get":
+                        return {**terminal, **self.WORKING} if operations[-1:] == ["send"] else terminal
+                    if command == "read":
+                        return self.screen(next(frames) if "esc" not in operations else self.READY)
+                    operations.append(args[-1] if command == "keys" else command)
+                    return {}
+
+                self.launch_codex(directory, respond, trust_hooks=True, task="$task-next")
+                self.assertEqual(operations, ["f2", "right", "right", "esc", "send"])
+                receipt = Path(directory) / "run.json"
+                self.assertIs(json.loads(receipt.read_text(encoding="utf-8"))["sent"], True)
+
+    def test_launch_codex_holds_unrecognized_or_unapproved_weekly_warning(self):
+        terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE}
+        weekly = self.WEEKLY_LIMIT_NOTICE.replace("3 of 3", "2 of 2")
+        bypass = self.BYPASS_NOTICE.replace("1 of 1", "1 of 2")
+        for first, second in (
+            (bypass, weekly.replace("· Warning", "· Startup")),
+            (bypass, weekly.replace("weekly limit", "daily limit")),
+            (bypass, weekly.replace("for a breakdown.", "for a breakdown. More text.")),
+            (self.UNSTABLE_FEATURES_NOTICE.replace("2 of 2", "1 of 2"), weekly),
+        ):
+            with self.subTest(first=first, second=second), tempfile.TemporaryDirectory() as directory:
+                frames = iter([self.TWO_WARNINGS, first, second])
+                operations = []
+
+                def respond(command, *args):
+                    if command == "get":
+                        return terminal
+                    if command == "read":
+                        return self.screen(next(frames))
+                    operations.append(args[-1] if command == "keys" else command)
+                    return {}
+
+                with self.assertRaisesRegex(SystemExit, "task withheld.*F2"):
+                    self.launch_codex(directory, respond, trust_hooks=True, task="$task-next")
+                self.assertEqual(operations, ["f2", "right"])
+                receipt = Path(directory) / "run.json"
+                self.assertIs(json.loads(receipt.read_text(encoding="utf-8"))["sent"], False)
 
     def test_send_dismisses_two_recognized_startup_pages(self):
         first = self.BYPASS_NOTICE.replace("1 of 1", "1 of 2")

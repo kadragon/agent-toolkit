@@ -411,7 +411,9 @@ jobs:
 
       # Pins the read-only prompt scope and the late-reclaim sidecar (pending → review + meta).
       - name: Test AGY reviewer launcher
-        run: python3 dev/skills/task-review-cycle/scripts/test_agy_review.py
+        run: |
+          python3 dev/skills/task-review-cycle/scripts/test_agy_review.py
+          python3 dev/skills/task-review-cycle/scripts/test_agy_test_gaps.py
 
   windows-worktree-cleanup:
     name: Windows worktree cleanup

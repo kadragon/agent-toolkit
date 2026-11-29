@@ -573,7 +573,7 @@ def apply_plan(repo: str, plan: dict, runner=qb.gh_runner, *, keep_file: bool = 
     if not drafts:
         res = {"created": [], "incomplete": [], "pending": []}
     else:
-        res = qb.github_create({"contract": qb.CONTRACT, "repo": repo, "items": drafts}, runner)
+        res = qb.github_create({"contract": qb.CONTRACT, "repo": repo, "items": drafts}, runner, legacy_import=True)
     report.update(created=res["created"], incomplete=res["incomplete"], pending=res["pending"])
     if res.get("error"):
         report["error"] = res["error"]
@@ -1325,7 +1325,8 @@ def _retry_regression_tests(tmp: str, make_repo, read, write) -> None:
         item = plan["issues"][0]
         gh = _FakeGh()
         if stored:
-            qb.github_create({"repo": repo, "items": [_draft(item)], "queue_limits": qb.NO_QUEUE_WRITE}, gh)
+            qb.github_create({"repo": repo, "items": [_draft(item)], "queue_limits": qb.NO_QUEUE_WRITE},
+                             gh, legacy_import=True)
         gh.add(item["title"], qb._issue_body("Different body", qb._KEY_MARKER.format(item["key"])))
         report = apply_plan(repo, plan, gh)
         _assert(report["kept"] and report["incomplete"][0]["relation"] == "content"

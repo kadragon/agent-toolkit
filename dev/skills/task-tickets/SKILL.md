@@ -6,7 +6,7 @@ description: >-
   Sprint Contract, in dependency order. Reuses approved granularity; confirms new slicing decisions. NOT for authoring the design
   doc itself → task-spec. A single trivial task skips this — write one Sprint
   Contract directly.
-version: 1.4.0
+version: 1.5.0
 ---
 
 # To Tickets
@@ -53,6 +53,8 @@ items from approved spec" — queue items on whichever backend the repo resolves
    before the feature that reads it). Sort the ticket list so a dependency's ticket always
    precedes its dependents.
 4. **Draft numbered ticket titles + scope, acceptance criteria, approach, and dependencies.**
+   In a GitHub plan, show each ticket's allowed title prefix and one priority. Use the priority
+   established for that slice or the plan, defaulting to `p2`.
    A skill-authoring source with Skill slots carries them per
    `../task-grill/references/skill-extraction.md` → *Carrying the slots*.
    Cite the approved source in each ticket. Apply `../task-next/references/cycle.md` → *Plan gate*:
@@ -70,7 +72,10 @@ items from approved spec" — queue items on whichever backend the repo resolves
    ```
    - **`github` backend** — each ticket becomes **one issue, no parent**: `key`
      `tickets:<slug>:<n>` (stable, so a re-run reuses issues already filed), `title` the
-     `[type]`-tagged ticket line, `body` the Source / Done when / Approach lines, `labels` `[]`,
+     ticket line with a queue prefix (queue backend contract → *Filing findings*). Convert
+     `[DOCS]` to `[DOC]`, `[REFACTOR]` to `[DEBT]`, and select an allowed prefix by work type
+     for any other unsupported tag. `body` is Source / Done when / Approach, `labels` contains
+     the planned priority (for example, `["p2"]`), and
      `blocked_by` the keys of its blocking tickets in this batch (or `#N` refs to existing
      issues). Filing runs under the standing `queue-write` grant
      (`../task-next/references/git-authorization.md` → *Queue writes*): no per-run approval,
@@ -118,7 +123,7 @@ items from approved spec" — queue items on whichever backend the repo resolves
    one at a time as each blocker lands. This is the existing syntax repeated, not a new one.
    `backlog_candidates.py` already skips a heading whose every open item carries a
    `*(deferred: ...)*` or `*(blocked by: ...)*` marker.
-7. **Hand off.** Report the written tickets (issue refs or headings) and their order, and tell the user to run `task-next` themselves when they are ready (`/dev:task-next` in Claude Code; the skill-picker entry in Codex) — it is user-invoked, so no skill may call it. Its Step 1 candidate-gathering picks the tickets up naturally in the order written. A blocked issue stays parked until its blocker closes (no edit); a blocked `backlog.md` item stays invisible until its `*(blocked by: ...)*` marker is removed — by the blocking ticket's own cycle at cleanup (`../task-next/references/cycle.md` → *Cleanup*), where `prune-backlog` warns on it, not by hand.
+7. **Hand off.** Report the written tickets (issue refs or headings) and their order, and tell the user to run `task-next` themselves when they are ready (`/dev:task-next` in Claude Code; the skill-picker entry in Codex) — it is user-invoked, so no skill may call it. GitHub selection ranks eligible tickets by triage. A blocked issue stays parked until its blocker closes (no edit); a blocked `backlog.md` item stays invisible until its `*(blocked by: ...)*` marker is removed — by the blocking ticket's own cycle at cleanup (`../task-next/references/cycle.md` → *Cleanup*), where `prune-backlog` warns on it, not by hand.
 
 ## Boundaries
 

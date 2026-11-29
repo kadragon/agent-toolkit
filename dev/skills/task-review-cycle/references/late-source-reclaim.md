@@ -56,6 +56,10 @@ Run this during *Final verification*, for each panel source (codex, agy) recorde
 `ci-wait.sh` returns green — the CI wait is free runway for a slow source, so reclaiming
 earlier throws it away.
 
+Also collect any launched Sonnet regression-test advisory here and at the final reclaim
+checkpoint, even when both general panel sources completed. Use `agy-test-gaps.md` →
+*Collect and adjudicate* and keep it outside the required review-source gate.
+
 The key derivation must match `sanitize_key` exactly, trailing-hyphen strip included, or a branch
 like `fix-` looks up `fix-.meta` while the script wrote `fix.meta`:
 

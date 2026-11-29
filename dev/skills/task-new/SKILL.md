@@ -1,6 +1,6 @@
 ---
 name: task-new
-version: 2.10.0
+version: 2.11.0
 description: >-
   Intake for new work you just described — classify, size, then run the full code cycle:
   branch, Sprint Contract, implement, version bump, review, commit, push, PR and merge
@@ -61,7 +61,11 @@ resolved `BACKEND`: its capture block, then its table rows in order.
 For `Dispatch mode: parallel-worktree`, classify and size only the assigned unit.
 
 Infer the tag from the **Tag:** list in `../task-next/references/cycle.md` → *Sprint Contract* —
-the one that names the change (a docs-only request is `[DOCS]`, a harness change `[HARNESS]`).
+the one that names the change (a docs-only contract is `[DOCS]`, a harness change `[HARNESS]`).
+For GitHub ticketing, state the queue type and priority in the plan and pass them to
+`task-tickets`. Use the prefixes in the queue backend contract (*Filing findings*) and default
+to `p2`. For a multi-ticket plan, let `task-tickets` apply the plan's priority to each slice
+unless the user request or approved scope establishes a different priority for that slice.
 
 Size by independently testable outcome and unresolved decisions. For a record-only request,
 size the queue edit itself. A small feature or mechanical multi-file edit may fit one contract.

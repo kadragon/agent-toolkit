@@ -69,7 +69,7 @@ Tag each finding:
 - [P0] Blocking — data loss, security hole, crash in production
 - [P1] Urgent — incorrect behavior under normal conditions that must be fixed before merge
 - [P2] Normal — actionable non-blocking defects. If introduced here, fix in the PR or leave a PR comment without filing an issue.
-- [P3] Low — at most a PR comment, including nits. Never file an issue.
+- [P3] Low — a concrete, actionable defect with limited impact. Name its everyday path or cite evidence from real use when available.
 - [pre_existing] Advisory — a verified bug already present at the base and not worsened by the change. Include this tag alongside its P0–P3 priority to show impact.
 
 ## Comment format
