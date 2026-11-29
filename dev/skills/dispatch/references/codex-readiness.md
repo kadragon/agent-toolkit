@@ -212,17 +212,19 @@ review child and restart so approved SessionStart hooks can run. Start the task 
 then use [Reserved queue waves](launch-handoff.md#reserved-queue-waves) for independent queue units
 or `dispatch.py send --run <receipt> -- <address> '<first message>'` for an individual task.
 
-Preparation and dispatch startup share a local lock scoped to the Codex home. Prepared
-launches carry a Herdr label for that cache. While a labeled child is live, preparation is
-held, and launches from a different home session are warned and held. Before launching a sibling,
-dispatch compares the installed versions with the plugin versions at the pinned SHA. A home that
-is not pinned gets a stderr warning to run `prepare-codex`, and is compared with a fresh fetch of the
-remote head instead. Use an explicit Herdr parent when launching from outside a home session.
-A failed check or a version mismatch holds startup. Close the wave before
-preparing another one. Standalone Codex startup and dispatch versions predating the label can
-still refresh the cache.
+Preparation and dispatch startup share a local lock scoped to the Codex home. Shared-cache
+launches carry a Herdr label for that cache. Run preparation after all labeled children finish.
+Siblings from different Herdr homes can share the cache when
+the marketplace ref is a full commit SHA and the installed versions match both the prepared
+snapshot and the versions at that SHA. Use an explicit Herdr parent when launching from outside a
+home session. For a same-home sibling on an unpinned cache, dispatch warns to run `prepare-codex`
+and compares the installed versions with a fresh fetch of the remote head. A failed check or a
+version mismatch holds startup. Standalone Codex startup and dispatch versions predating the label
+can still refresh an unpinned cache.
 
-When another home session's live wave holds startup, choose one of these paths.
+When a live wave holds a cross-home launch because the cache is unpinned or version verification
+fails, choose one of these paths. When quota bias favors Codex and `prefer_expiring_passes` is set,
+check whether a verified wave can run before choosing Claude.
 
 - Wait for the labeled children to finish if the current wave is nearly done.
 - Use a [verified wave](#verified-wave) when the work needs Codex and the required guards can be

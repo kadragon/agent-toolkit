@@ -1851,6 +1851,54 @@ class DispatchReceiptTests(DispatchTestCase):
             remote.assert_called_once_with(home, versions, None)
             self.assertTrue(all(entry.args[0][0] != "hc" for entry in run.call_args_list))
 
+    def test_cross_home_launch_requires_a_matching_marketplace_pin(self):
+        owner = {"address": "t8", "state": "live", "cwd": str(Path.cwd())}
+        sibling = {"address": "t9", "state": "live", "parent": "t8", "created_ms": 50}
+        versions = {"dev": "5.1.4", "guard": "1.0.2"}
+        pin = "d" * 40
+        for case, ref, child_parent, expected, error in (
+            ("match", pin, "t6", versions, None),
+            ("floating", "main", "t6", versions, "live wave uses this cache"),
+            ("abbreviated", pin[:8], "t6", versions, "live wave uses this cache"),
+            ("version drift", pin, "t6", {**versions, "dev": "5.1.5"}, "marketplace versions changed"),
+            ("missing plugin at pin", pin, "t6", {"guard": "1.0.2"}, "marketplace versions changed"),
+            ("unknown child owner", pin, None, versions, "live wave uses this cache"),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                home = root / "codex"
+                for plugin, version in versions.items():
+                    (home / "plugins/cache/kadragon" / plugin / version).mkdir(parents=True)
+                write_json(home / "dispatch-prepared-cache.json", {"repo": str(root), "versions": versions})
+                (home / "config.toml").write_text(f'[marketplaces.kadragon]\nref = "{ref}"\n', encoding="utf-8")
+                foreign = {"address": "t7", "state": "live", "parent": child_parent}
+                reply = SimpleNamespace(stdout=json.dumps(sibling))
+                with (
+                    patch.dict(os.environ, {"CODEX_HOME": str(home)}),
+                    patch("dispatch.hc_json", side_effect=[
+                        {"terminals": [owner, foreign]}, owner, {"terminals": [foreign]}, sibling,
+                    ]),
+                    patch("shared_codex.ensure_commit") as ensure,
+                    patch("shared_codex.remote_versions", return_value=expected) as remote,
+                    patch("dispatch.subprocess.run", return_value=reply) as run,
+                    patch("dispatch.send"), redirect_stdout(StringIO()) as stdout,
+                ):
+                    if error:
+                        with self.assertRaisesRegex(SystemExit, error):
+                            launch(self.launch_args(Path.cwd(), parent="t8"))
+                    else:
+                        launch(self.launch_args(Path.cwd(), parent="t8"))
+                        report = json.loads(stdout.getvalue())
+                        self.assertEqual(report["parent"], "t8")
+                        self.assertEqual(report["plugin_versions"], versions)
+                if ref == pin and child_parent:
+                    ensure.assert_called_once_with(root, pin)
+                    remote.assert_called_once_with(root, versions, pin)
+                else:
+                    remote.assert_not_called()
+                starts = [entry for entry in run.call_args_list if entry.args[0][:2] == ["hc", "run"]]
+                self.assertEqual(len(starts), 0 if error else 1)
+
     def test_same_home_launch_compares_against_the_pinned_commit_not_the_remote_head(self):
         owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}
         sibling = {"address": "t7", "state": "live", "parent": "t6"}

@@ -301,9 +301,12 @@ def has_foreign_shared_cache_child(children, parent):
     return any(isinstance(owner, str) and owner.strip() and owner != parent for owner in owners)
 
 
-def require_shared_cache_available(children, *, parent=None, preparing=False):
-    others = [terminal["address"] for terminal in children
+def require_shared_cache_available(children, *, parent=None, preparing=False, pinned=False):
+    others = [terminal for terminal in children
               if preparing or parent is None or terminal.get("parent") != parent]
+    if pinned and not preparing and parent is not None:
+        others = [terminal for terminal in others
+                  if not isinstance(terminal.get("parent"), str) or not terminal["parent"].strip()]
     if others:
         guidance = ""
         if not preparing:
@@ -311,15 +314,17 @@ def require_shared_cache_available(children, *, parent=None, preparing=False):
                 guidance = "; use --parent to associate siblings with a home session"
             elif has_foreign_shared_cache_child(children, parent):
                 guidance = f"; for Claude use --bias-exception '{SHARED_CACHE_HOLD}'"
-        raise SystemExit("shared-cache Codex startup withheld: a live wave uses this cache "
-                         f"({', '.join(others)}); wait for it to finish or use a pinned wave{guidance}")
+        addresses = ", ".join(terminal["address"] for terminal in others)
+        raise SystemExit(f"shared-cache Codex startup withheld: a live wave uses this cache "
+                         f"({addresses}); wait for it to finish or use a pinned wave{guidance}")
 
 
-def verify_shared_cache_versions(home, installed):
+def verify_shared_cache_versions(home, installed, children, parent):
     try:
+        pin = shared_codex.marketplace_pin(home)
+        require_shared_cache_available(children, parent=parent, pinned=pin is not None)
         prepared = json.loads((home / "dispatch-prepared-cache.json").read_text(encoding="utf-8"))
         repo = Path(prepared["repo"])
-        pin = shared_codex.marketplace_pin(home)
         if pin is None:
             print("warning: the shared Codex marketplace is not pinned to a commit, so any Codex startup can "
                   "refresh it and delete the plugin caches live children use; run prepare-codex between waves to pin it",
@@ -327,10 +332,12 @@ def verify_shared_cache_versions(home, installed):
         if pin is not None:
             shared_codex.ensure_commit(repo, pin)
         expected = shared_codex.remote_versions(repo, prepared["versions"], pin)
-    except (OSError, ValueError, KeyError, TypeError, pinned_wave.PinError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, pinned_wave.PinError,
+            subprocess.SubprocessError) as error:
         raise SystemExit("shared-cache Codex startup withheld: cannot verify marketplace versions for the live wave; "
                          f"prepare the cache between waves or use a pinned wave ({error})") from None
-    if installed != prepared["versions"] or any(installed.get(name) != version for name, version in expected.items()):
+    plugins_to_check = installed if has_foreign_shared_cache_child(children, parent) else expected
+    if installed != prepared["versions"] or any(installed.get(name) != expected.get(name) for name in plugins_to_check):
         raise SystemExit(f"shared-cache Codex startup withheld: marketplace versions changed ({expected}); "
                          "wait for the live wave to finish or use a pinned wave")
 
@@ -1392,15 +1399,14 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
             with lock_shared_cache(shared_home) if shared_home is not None else nullcontext():
                 if shared_home is not None:
                     children = shared_cache_children(shared_label)
-                    require_shared_cache_available(children, parent=home)
                     versions = installed_plugin_versions()
+                    if children:
+                        verify_shared_cache_versions(shared_home, versions, children, home)
                     if "guard" in versions:
                         try:
                             guard_enabled_at_launch = shared_codex.guard_enabled(shared_home, cwd.resolve())
                         except (OSError, ValueError, AttributeError):
                             guard_enabled_at_launch = False
-                    if children:
-                        verify_shared_cache_versions(shared_home, versions)
                 stdout = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=True,
                                         timeout=LAUNCH_LOOKUP_SECONDS).stdout
     except SystemExit:
