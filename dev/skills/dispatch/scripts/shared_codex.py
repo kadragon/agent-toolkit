@@ -12,8 +12,11 @@ from codex_app_server import request
 from pinned_wave import CATALOG, MANIFEST, TIMEOUT, catalog_plugins, command
 
 LABEL = "dispatch_shared_codex"
+SNAPSHOT_LABEL = "dispatch_shared_codex_snapshot"
 MARKET = "kadragon"
 PENDING = {"modified", "untrusted"}
+MARKETPLACE_CATALOGS = (CATALOG, ".agents/plugins/api_marketplace.json",
+                        ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json")
 
 
 def guard_enabled(home, cwd):
@@ -62,14 +65,53 @@ def remote_head(repo):
     return match[1]
 
 
+def configured_marketplaces(path):
+    try:
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    return config.get("marketplaces") or {}
+
+
 def marketplace_pin(home):
     """Return the commit the home's configured marketplace is pinned to, or None when it floats."""
-    try:
-        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    ref = (config.get("marketplaces") or {}).get(MARKET, {}).get("ref")
+    ref = configured_marketplaces(home / "config.toml").get(MARKET, {}).get("ref")
     return ref if is_commit(ref) else None
+
+
+def verify_git_marketplace_pins(home, cwd, pin):
+    home_config = (home / "config.toml").resolve()
+    marketplaces = configured_marketplaces(home_config)
+    for directory in (cwd, *cwd.parents):
+        path = directory / ".codex/config.toml"
+        if path.resolve() != home_config and configured_marketplaces(path):
+            raise ValueError(f"cannot verify project marketplace overrides in {path}")
+    if marketplaces.get(MARKET, {}).get("ref") != pin or marketplaces[MARKET].get("source_type") != "git":
+        raise ValueError(f"cannot verify the configured {MARKET} Git marketplace pin")
+
+    snapshots = {}
+    for name, marketplace in marketplaces.items():
+        if marketplace.get("source_type") != "git":
+            continue
+        commit = marketplace.get("ref")
+        if not is_commit(commit):
+            raise ValueError(f"Git marketplace {name!r} is not pinned to a full commit")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+            raise ValueError(f"cannot verify Git marketplace name {name!r}")
+        root = home / ".tmp" / "marketplaces" / name
+        snapshot = json.loads((root / ".codex-marketplace-install.json").read_text(encoding="utf-8"))
+        expected = {"source_type": "git", "source": marketplace["source"], "ref_name": commit,
+                    "sparse_paths": marketplace.get("sparse_paths", []), "revision": commit}
+        catalog = next((root / path for path in MARKETPLACE_CATALOGS if (root / path).is_file()), None)
+        if snapshot != expected or catalog is None or json.loads(catalog.read_text(encoding="utf-8"))["name"] != name:
+            raise ValueError(f"installed checkout for Git marketplace {name!r} does not match its pin")
+        snapshots[name] = expected
+    return snapshots
+
+
+def cache_snapshot_label(snapshots, versions):
+    data = json.dumps({"marketplaces": snapshots, "versions": versions}, sort_keys=True)
+    return f"{SNAPSHOT_LABEL}={hashlib.sha256(data.encode()).hexdigest()}"
 
 
 MARKET_HEADER = re.compile(r"""\s*\[\s*marketplaces\s*\.\s*(?:kadragon|"kadragon"|'kadragon')\s*\]\s*(?:#.*)?""")

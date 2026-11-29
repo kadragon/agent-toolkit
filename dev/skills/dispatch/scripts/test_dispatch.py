@@ -727,6 +727,20 @@ class DispatchReceiptTests(DispatchTestCase):
                     launch(args)
                 run.assert_not_called()
 
+    def test_shared_cache_exception_refuses_a_usable_codex_cache(self):
+        args = self.launch_args(Path.cwd(), cli="claude", model="sonnet", task=None,
+                                message="/dev:task-next", bias_exception="shared-cache hold")
+        foreign = {"address": "t9", "state": "live", "parent": "t8"}
+        with (
+            patch("dispatch.hc_json", return_value={"terminals": [foreign]}),
+            patch("dispatch.shared_cache_launch_label") as verify,
+            patch("dispatch.subprocess.run") as run,
+        ):
+            with self.assertRaisesRegex(SystemExit, "permits cross-home Codex startup"):
+                launch(args)
+        verify.assert_called_once()
+        run.assert_not_called()
+
     def test_shared_cache_exception_requires_a_claude_launch_and_home_address(self):
         for overrides, error in (
             ({}, "shared-cache hold is only supported for Claude launches"),
@@ -1850,6 +1864,96 @@ class DispatchReceiptTests(DispatchTestCase):
                     launch(self.launch_args(Path.cwd()))
             remote.assert_called_once_with(home, versions, None)
             self.assertTrue(all(entry.args[0][0] != "hc" for entry in run.call_args_list))
+
+    def test_cross_home_launch_requires_a_matching_marketplace_pin(self):
+        owner = {"address": "t8", "state": "live", "cwd": str(Path.cwd())}
+        sibling = {"address": "t9", "state": "live", "parent": "t8", "created_ms": 50}
+        versions = {"dev": "5.1.4", "guard": "1.0.2"}
+        pin = "d" * 40
+        for case, ref, child_parent, expected, error in (
+            ("first child", pin, None, versions, None),
+            ("first child with override", pin, None, versions, None),
+            ("match", pin, "t6", versions, None),
+            ("unverified live child", pin, "t6", versions, "no matching startup snapshot"),
+            ("mixed live children", pin, "t6", versions, "no matching startup snapshot"),
+            ("floating", "main", "t6", versions, "live wave uses this cache"),
+            ("abbreviated", pin[:8], "t6", versions, "live wave uses this cache"),
+            ("version drift", pin, "t6", {**versions, "dev": "5.1.5"}, "marketplace versions changed"),
+            ("missing plugin at pin", pin, "t6", {"guard": "1.0.2"}, "marketplace versions changed"),
+            ("stale installed checkout", pin, "t6", versions, "installed checkout.*does not match"),
+            ("floating third-party", pin, "t6", versions, "marketplace 'third-party' is not pinned"),
+            ("project override", pin, "t6", versions, "cannot verify project marketplace overrides"),
+            ("unknown child owner", pin, None, versions, "live wave uses this cache"),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                home = root / "codex"
+                project = root / "project"
+                project.mkdir()
+                if case in ("project override", "first child with override"):
+                    (project / ".codex").mkdir()
+                    (project / ".codex/config.toml").write_text(
+                        '[marketplaces.kadragon]\nref = "main"\n', encoding="utf-8",
+                    )
+                if case == "match":
+                    (project / "config.toml").write_text('unrelated application config\n', encoding="utf-8")
+                for plugin, version in versions.items():
+                    (home / "plugins/cache/kadragon" / plugin / version).mkdir(parents=True)
+                write_json(home / "dispatch-prepared-cache.json", {"repo": str(root), "versions": versions})
+                other_ref = "main" if case == "floating third-party" else "e" * 40
+                marketplaces = ['[marketplaces.bundled]\nsource_type = "local"\n']
+                for name, commit in (("kadragon", ref), ("third-party", other_ref)):
+                    source = f"https://example.invalid/{name}.git"
+                    marketplaces.append(f'[marketplaces.{name}]\nsource_type = "git"\n'
+                                        f'source = "{source}"\nref = "{commit}"\n')
+                    checkout = home / ".tmp" / "marketplaces" / name
+                    catalog = checkout / (pinned_wave.CATALOG if name == "kadragon" else ".claude-plugin/marketplace.json")
+                    catalog.parent.mkdir(parents=True)
+                    write_json(catalog, {"name": name})
+                    revision = "a" * 40 if case == "stale installed checkout" and name == "kadragon" else commit
+                    write_json(checkout / ".codex-marketplace-install.json", {
+                        "source_type": "git", "source": source, "ref_name": revision,
+                        "sparse_paths": [], "revision": revision,
+                    })
+                (home / "config.toml").write_text("\n".join(marketplaces), encoding="utf-8")
+                foreign = {"address": "t7", "state": "live", "parent": child_parent}
+                children = [] if case.startswith("first child") else [foreign]
+                if case == "mixed live children":
+                    children.append({"address": "t10", "state": "live", "parent": "t8"})
+                replies = [{"terminals": [owner, *children]}, owner, {"terminals": children}]
+                if case in ("match", "unverified live child", "mixed live children"):
+                    replies.append({"terminals": [] if case == "unverified live child" else [foreign]})
+                replies.append(sibling)
+                reply = SimpleNamespace(stdout=json.dumps(sibling))
+                with (
+                    patch.dict(os.environ, {"CODEX_HOME": str(home)}),
+                    patch("dispatch.hc_json", side_effect=replies) as hc,
+                    patch("shared_codex.ensure_commit") as ensure,
+                    patch("shared_codex.remote_versions", return_value=expected) as remote,
+                    patch("dispatch.subprocess.run", return_value=reply) as run,
+                    patch("dispatch.send"), redirect_stdout(StringIO()) as stdout,
+                ):
+                    if error:
+                        with self.assertRaisesRegex(SystemExit, error):
+                            launch(self.launch_args(project, parent="t8"))
+                    else:
+                        launch(self.launch_args(project, parent="t8"))
+                        report = json.loads(stdout.getvalue())
+                        self.assertEqual(report["parent"], "t8")
+                        self.assertEqual(report["plugin_versions"], versions)
+                if ref == pin and case != "unknown child owner":
+                    ensure.assert_called_once_with(root, pin)
+                    remote.assert_called_once_with(root, versions, pin)
+                else:
+                    remote.assert_not_called()
+                starts = [entry for entry in run.call_args_list if entry.args[0][:2] == ["hc", "run"]]
+                self.assertEqual(len(starts), 0 if error else 1)
+                if starts:
+                    labels = [arg for arg in starts[0].args[0] if arg.startswith(shared_codex.SNAPSHOT_LABEL + "=")]
+                    self.assertEqual(len(labels), 0 if case == "first child with override" else 1)
+                    if case == "match":
+                        hc.assert_any_call("ls", "--label", shared_codex.cache_label(home),
+                                           "--label", labels[0], timeout=LAUNCH_LOOKUP_SECONDS)
 
     def test_same_home_launch_compares_against_the_pinned_commit_not_the_remote_head(self):
         owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}
