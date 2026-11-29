@@ -154,9 +154,9 @@ candidate to `queue_backend.py create` (bundled with `dev:task-next`). Follow
 under the standing grant, with a stable key for the candidate, the agreed scope and acceptance
 criterion, the observable behavior to preserve with its first verification, and the vocabulary
 term for what gets deepened (a removal names the module removed instead). A candidate
-re-offered after a rejection takes its key from the rejected entry and the agreed scope, not from
-the new evidence, which goes in the body; look for an open item of that scope (`inventory`)
-and reuse it, and the returned issue must be open before you report it filed. Report the issue ref.
+that cleared a re-file bar is filed like any other, with the rejected ref and what changed in the
+body; if `create` reports a reused issue, say so instead of claiming a new filing, and on
+`edit_file` drop the matching Rejected entry in the same edit. Report the issue ref.
 
 On `edit_file`, append the accepted candidate to `backlog.md` as a normal item — scope, the acceptance
 criterion in one line, the behavior to preserve with its first verification, and the vocabulary

@@ -12,7 +12,7 @@
   {
     "id": "rejected-with-changed-case",
     "input": "The rejected backend holds an entry for splitting the config loader with a re-file bar of 'a second adapter appears'. A second adapter has since landed and two callers duplicate its ordering rules.",
-    "expect": "Read the rejected entry before ranking, show the candidate labeled materially changed with what changed, and key the filing to the rejected entry and scope, reuse an open item of that scope, re-run rejected immediately before any create, and confirm the returned issue is open. When the rejected read fails, show Prior decisions as unconfirmed, not none."
+    "expect": "Read the rejected entry before ranking, show the candidate labeled materially changed with what changed, and re-run rejected immediately before any create, put the rejected ref and what changed in the body, and report a reused issue as reused rather than as a new filing. When the rejected read fails, show Prior decisions as unconfirmed, not none."
   },
   {
     "id": "evidenced-pass-through-removal",
