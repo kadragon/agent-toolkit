@@ -1761,69 +1761,78 @@ class DispatchReceiptTests(DispatchTestCase):
             remote.assert_called_once_with(home, versions, None)
             self.assertTrue(all(entry.args[0][0] != "hc" for entry in run.call_args_list))
 
-    def test_pinned_shared_cache_launches_with_a_live_child_from_another_home(self):
+    def test_pinned_shared_cache_checks_launch_config_without_snapshot_labels(self):
         owner = {"address": "t8", "state": "live", "cwd": str(Path.cwd())}
-        foreign = {"address": "t7", "state": "live", "parent": "t6"}
         child = {"address": "t9", "state": "live", "parent": "t8", "created_ms": 50}
         versions = {"dev": "5.1.8", "guard": "1.0.2"}
         pin = "d" * 40
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory).resolve()
-            label = shared_codex.cache_label(home)
-            foreign["labels"] = {shared_codex.LABEL: label.split("=", 1)[1]}
-            (home / "config.toml").write_text(
-                f'[marketplaces.kadragon]\nsource_type = "git"\nref = "{pin}"\n', encoding="utf-8",
-            )
-            write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
-            with (
-                patch.dict(os.environ, {"CODEX_HOME": directory}),
-                patch("dispatch.hc_json", side_effect=[
-                    {"terminals": [owner, foreign]}, owner, {"terminals": [foreign]}, child,
-                ]) as hc,
-                patch("dispatch.installed_plugin_versions", return_value=versions),
-                patch("shared_codex.ensure_commit"),
-                patch("shared_codex.remote_versions", return_value=versions),
-                patch("dispatch.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(child))) as run,
-                patch("dispatch.tempfile.mkdtemp", return_value=directory),
-                patch("dispatch.send"),
-                redirect_stdout(StringIO()) as stdout,
-            ):
-                launch(self.launch_args(home, parent="t8"))
+        source = "https://example.invalid/kadragon.git"
+        for case, live_parent, error in (
+            ("foreign child", "t6", None),
+            ("same-home child", "t8", None),
+            ("project override", "t6", "cannot verify project marketplace overrides"),
+            ("project override", "t8", "cannot verify project marketplace overrides"),
+            ("stale checkout", "t6", "installed checkout.*does not match"),
+            ("floating third-party", "t6", "third-party.*not pinned"),
+            ("plugin missing from catalog", "t6", "marketplace versions changed"),
+        ):
+            with self.subTest(case=case, live_parent=live_parent), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                home, project = root / "home", root / "project"
+                project.mkdir()
+                checkout = home / ".tmp/marketplaces/kadragon"
+                catalog = checkout / pinned_wave.CATALOG
+                catalog.parent.mkdir(parents=True)
+                write_json(catalog, {"name": "kadragon"})
+                write_json(checkout / ".codex-marketplace-install.json", {
+                    "source_type": "git", "source": source, "ref_name": pin, "sparse_paths": [],
+                    "revision": "a" * 40 if case == "stale checkout" else pin,
+                })
+                config = f'[marketplaces.kadragon]\nsource_type = "git"\nsource = "{source}"\nref = "{pin}"\n'
+                if case == "floating third-party":
+                    config += '[marketplaces.third-party]\nsource_type = "git"\nref = "main"\n'
+                (home / "config.toml").write_text(config, encoding="utf-8")
+                if case == "project override":
+                    (project / ".codex").mkdir()
+                    (project / ".codex/config.toml").write_text(
+                        '[marketplaces.kadragon]\nref = "main"\n', encoding="utf-8",
+                    )
+                write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
+                label = shared_codex.cache_label(home)
+                live = {"address": "t7", "state": "live", "parent": live_parent,
+                        "labels": {shared_codex.LABEL: label.split("=", 1)[1]}}
+                expected = {"guard": versions["guard"]} if case == "plugin missing from catalog" else versions
+                with (
+                    patch.dict(os.environ, {"CODEX_HOME": str(home)}),
+                    patch("dispatch.hc_json", side_effect=[
+                        {"terminals": [owner, live]}, owner, {"terminals": [live]}, child,
+                    ]) as hc,
+                    patch("dispatch.installed_plugin_versions", return_value=versions),
+                    patch("shared_codex.ensure_commit") as ensure,
+                    patch("shared_codex.remote_versions", return_value=expected) as remote,
+                    patch("dispatch.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(child))) as run,
+                    patch("dispatch.send"),
+                    redirect_stdout(StringIO()) as stdout,
+                ):
+                    args = self.launch_args(project, parent="t8")
+                    if error:
+                        with self.assertRaisesRegex(SystemExit, error):
+                            launch(args)
+                    else:
+                        launch(args)
 
-            self.assertEqual(json.loads(stdout.getvalue())["address"], "t9")
-            self.assertEqual(
-                [entry for entry in hc.call_args_list if entry.args[:2] == ("ls", "--label")],
-                [call("ls", "--label", label, timeout=LAUNCH_LOOKUP_SECONDS)],
-            )
-            argv = run.call_args.args[0]
-            self.assertEqual(argv[:2], ["hc", "run"])
-            self.assertEqual([value for flag, value in zip(argv, argv[1:]) if flag == "--label"],
-                             [label])
-
-    def test_same_home_launch_compares_against_the_pinned_commit_not_the_remote_head(self):
-        owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}
-        sibling = {"address": "t7", "state": "live", "parent": "t6"}
-        versions = {"guard": "1.0.0"}
-        pin = "d" * 40
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
-            (home / "config.toml").write_text(f'[marketplaces.kadragon]\nref = "{pin}"\n', encoding="utf-8")
-            with (
-                patch.dict(os.environ, {"CODEX_HOME": directory}),
-                patch("dispatch.hc_json", side_effect=[
-                    {"terminals": [owner, sibling]}, owner, {"terminals": [sibling]}, self.TERMINAL,
-                ]),
-                patch("dispatch.installed_plugin_versions", return_value=versions),
-                patch("shared_codex.ensure_commit") as ensure,
-                patch("shared_codex.remote_versions", return_value=versions) as remote,
-                patch("dispatch.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(self.TERMINAL))),
-                patch("dispatch.send"), patch("builtins.print"),
-                patch("dispatch.tempfile.mkdtemp", return_value=directory),
-            ):
-                launch(self.launch_args(Path.cwd()))
-            ensure.assert_called_once_with(home, pin)
-            remote.assert_called_once_with(home, versions, pin)
+                starts = [entry.args[0] for entry in run.call_args_list if entry.args[0][:2] == ["hc", "run"]]
+                self.assertEqual(len(starts), 0 if error else 1)
+                if not error:
+                    ensure.assert_called_once_with(home, pin)
+                    remote.assert_called_once_with(home, versions, pin)
+                    self.assertEqual(json.loads(stdout.getvalue())["address"], "t9")
+                    self.assertEqual(
+                        [entry for entry in hc.call_args_list if entry.args[:2] == ("ls", "--label")],
+                        [call("ls", "--label", label, timeout=LAUNCH_LOOKUP_SECONDS)],
+                    )
+                    argv = starts[0]
+                    self.assertEqual([value for flag, value in zip(argv, argv[1:]) if flag == "--label"], [label])
 
     def test_same_home_launch_warns_when_the_marketplace_is_not_pinned(self):
         owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}

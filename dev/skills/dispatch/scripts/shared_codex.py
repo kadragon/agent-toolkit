@@ -14,6 +14,8 @@ from pinned_wave import CATALOG, MANIFEST, TIMEOUT, catalog_plugins, command
 LABEL = "dispatch_shared_codex"
 MARKET = "kadragon"
 PENDING = {"modified", "untrusted"}
+MARKETPLACE_CATALOGS = (CATALOG, ".agents/plugins/api_marketplace.json",
+                        ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json")
 
 
 def guard_enabled(home, cwd):
@@ -74,6 +76,33 @@ def marketplace_pin(home):
     """Return the commit the home's configured marketplace is pinned to, or None when it floats."""
     ref = configured_marketplaces(home / "config.toml").get(MARKET, {}).get("ref")
     return ref if is_commit(ref) else None
+
+
+def verify_git_marketplace_pins(home, cwd, pin):
+    home_config = (home / "config.toml").resolve()
+    marketplaces = configured_marketplaces(home_config)
+    for directory in (cwd, *cwd.parents):
+        path = directory / ".codex/config.toml"
+        if path.resolve() != home_config and configured_marketplaces(path):
+            raise ValueError(f"cannot verify project marketplace overrides in {path}")
+    if marketplaces.get(MARKET, {}).get("ref") != pin or marketplaces[MARKET].get("source_type") != "git":
+        raise ValueError(f"cannot verify the configured {MARKET} Git marketplace pin")
+
+    for name, marketplace in marketplaces.items():
+        if marketplace.get("source_type") != "git":
+            continue
+        commit = marketplace.get("ref")
+        if not is_commit(commit):
+            raise ValueError(f"Git marketplace {name!r} is not pinned to a full commit")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+            raise ValueError(f"cannot verify Git marketplace name {name!r}")
+        root = home / ".tmp" / "marketplaces" / name
+        snapshot = json.loads((root / ".codex-marketplace-install.json").read_text(encoding="utf-8"))
+        expected = {"source_type": "git", "source": marketplace["source"], "ref_name": commit,
+                    "sparse_paths": marketplace.get("sparse_paths", []), "revision": commit}
+        catalog = next((root / path for path in MARKETPLACE_CATALOGS if (root / path).is_file()), None)
+        if snapshot != expected or catalog is None or json.loads(catalog.read_text(encoding="utf-8"))["name"] != name:
+            raise ValueError(f"installed checkout for Git marketplace {name!r} does not match its pin")
 
 
 MARKET_HEADER = re.compile(r"""\s*\[\s*marketplaces\s*\.\s*(?:kadragon|"kadragon"|'kadragon')\s*\]\s*(?:#.*)?""")

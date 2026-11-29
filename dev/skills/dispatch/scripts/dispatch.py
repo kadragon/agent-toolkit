@@ -321,20 +321,25 @@ def verify_shared_cache_versions(home, installed, pin):
     expected = shared_codex.remote_versions(repo, prepared["versions"], pin)
     if installed != prepared["versions"] or any(installed.get(name) != version for name, version in expected.items()):
         raise ValueError(f"marketplace versions changed ({expected})")
+    return expected
 
 
 SHARED_CACHE_DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError,
                             pinned_wave.PinError, subprocess.SubprocessError)
 
 
-def verify_shared_cache_startup(home, installed, children, parent):
+def verify_shared_cache_startup(home, cwd, installed, children, parent):
     try:
         pin = shared_codex.marketplace_pin(home)
         if not children and (pin is None or not installed):
             return
         if pin is None:
             require_shared_cache_available(children, parent=parent)
-        verify_shared_cache_versions(home, installed, pin)
+        expected = verify_shared_cache_versions(home, installed, pin)
+        if pin is not None and children:
+            if installed != expected:
+                raise ValueError(f"marketplace versions changed ({expected})")
+            shared_codex.verify_git_marketplace_pins(home, cwd, pin)
     except SHARED_CACHE_DATA_ERRORS as error:
         if children:
             raise SystemExit(f"shared-cache Codex startup withheld: {error}; "
@@ -1420,7 +1425,7 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
                 if shared_home is not None:
                     children = shared_cache_children(shared_label)
                     versions = installed_plugin_versions()
-                    verify_shared_cache_startup(shared_home, versions, children, home)
+                    verify_shared_cache_startup(shared_home, cwd.resolve(), versions, children, home)
                     if "guard" in versions:
                         try:
                             guard_enabled_at_launch = shared_codex.guard_enabled(shared_home, cwd.resolve())
