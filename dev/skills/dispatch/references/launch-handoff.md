@@ -8,13 +8,8 @@ the first prompt.
 
 ## Git authority in the handoff
 
-Forward the original user request verbatim. Omit `--git-limits` for queue or new work
-when the user stated no limits. This uses the standing grant through merge after review.
-For narrower authority, use the applicable `--git-limits` value. To forward a separate
-verified grant, include its source and wording in `--request` with `--git-grant-recorded`.
-Use `--no-git-writes` for implementation-only work, and `--git-limits='not specified'` for
-standalone work with no Git authority. See the child cycle's
-[Git authorization](../../task-next/references/git-authorization.md).
+Forward the user request verbatim and preserve the originating grant and limits. The child
+cycle checks and archives them under [Git authorization](../../task-next/references/git-authorization.md).
 
 Forward reviewer restrictions in the original request and use `--no-standing-review-approval`.
 If the user supplied a separate transfer grant, pass it verbatim with
@@ -77,8 +72,9 @@ Watch with `wait --first`. Reserved children pause before merge.
 If the current base is not an ancestor of the next PR's head, ask its child to resync in
 its feature worktree with the review cycle's `pre_merge_resync.py --base <branch>` and repeat
 final verification for the new head. Use [Continue with another phase](../SKILL.md#continue-with-another-phase).
-The child owns writes to its feature branch. For a conflict, denial, error or behind
-rebase-only PR, keep the PR open and report the blocker. A conflict resolution needs an
+The home session never commits to or pushes the child's branch. On conflict, denial or
+error, the child does not resolve or push anything. Keep the PR open and report the blocker.
+Handle a behind rebase-only PR the same way. A conflict resolution needs an
 authorized owner and must preserve queue entries from both sides.
 
 ## Home merges a child PR
