@@ -5,7 +5,7 @@
 Codex children load skills from `~/.agents/skills/<name>`, linked from the local agent-toolkit
 checkout under bare names (`$task-next`, `$dispatch`). A `git pull` in the checkout updates every
 later child, with no plugin cache to refresh or pin; rerun the loop after a pull that adds or renames
-a skill. Live children read the checkout directly, so pull or switch branches only between waves,
+a skill, and move a copied skill directory of the same name out of `~/.agents/skills` first. Live children read the checkout directly, so pull or switch branches only between waves,
 never while a child is live (use a dedicated clone on the default branch for other work).
 
 ```sh

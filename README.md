@@ -129,11 +129,11 @@ done
 
 Register the three `guard` hooks (`guard/hooks.json`) in your Codex hooks configuration. In each
 command, replace `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:?…}}` (and `$env:PLUGIN_ROOT` in each
-`commandWindows`) with the checkout's absolute `guard/` path: a variable set in one terminal does not
-reach Codex sessions started elsewhere.
+`commandWindows`, written with forward slashes) with the checkout's absolute `guard/` path: a variable
+set in one terminal does not reach Codex sessions started elsewhere.
 
-Coming from `codex plugin add`? Disable `guard@kadragon` first, start a new Codex session, and
-confirm in `/hooks` that all three hooks show your checkout path. Then remove `dev@kadragon`,
+Coming from `codex plugin add`? Keep `guard@kadragon` enabled until `/hooks` shows all three
+registered hooks as trusted and active in a new Codex session. Then remove `dev@kadragon`,
 `prod@kadragon` and `guard@kadragon` with `codex plugin remove <name>` so the plugin copy does not
 duplicate the links.
 

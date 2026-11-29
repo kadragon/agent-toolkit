@@ -24,8 +24,8 @@ reloads on save.
 
 ### Codex Skill Links
 
-Link the checkout's skills into `~/.agents/skills` under bare names; hooks and the loop are in
-the README's *Codex* section.
+Link a dedicated clone's skills (on the default branch, not this development checkout) into
+`~/.agents/skills` under bare names; hooks and the loop are in the README's *Codex* section.
 
 ```bash
 mkdir -p ~/.agents/skills && for dir in "$PWD"/dev/skills/*/ "$PWD"/prod/skills/*/; do ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"; done
