@@ -120,17 +120,20 @@ after a `git pull` that adds or renames a skill (remove any dangling link):
 
 ```bash
 git clone https://github.com/kadragon/agent-toolkit.git
-mkdir -p ~/.agents/skills || exit 1
+mkdir -p ~/.agents/skills &&
 for dir in "$PWD"/agent-toolkit/dev/skills/*/ "$PWD"/agent-toolkit/prod/skills/*/; do
   ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"
 done
 ```
 
-Coming from `codex plugin add`? Remove `dev@kadragon`, `prod@kadragon` and `guard@kadragon` with
-`codex plugin remove <name>` so the plugin copy does not duplicate the links.
-
 Register the three `guard` hooks (`guard/hooks.json`) in your Codex hooks configuration and review
-them once with `/hooks`. Their commands read `PLUGIN_ROOT`: set it to the checkout's `guard/` directory.
+them once with `/hooks`. In each command, replace `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:?…}}` with the
+checkout's absolute `guard/` path: a variable set in one terminal does not reach Codex sessions started
+elsewhere.
+
+Coming from `codex plugin add`? After a new Codex session shows the hooks running, remove
+`dev@kadragon`, `prod@kadragon` and `guard@kadragon` with `codex plugin remove <name>` so the plugin
+copy does not duplicate the links.
 
 Install only ✅/⚠️ skills from the tables above.
 

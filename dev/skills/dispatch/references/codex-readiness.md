@@ -9,7 +9,7 @@ a skill. Live children read the checkout directly, so keep it on the default bra
 switch branches in it during a wave (use a dedicated clone for that).
 
 ```sh
-mkdir -p ~/.agents/skills || exit 1
+mkdir -p ~/.agents/skills &&
 for dir in "<checkout>"/dev/skills/*/ "<checkout>"/prod/skills/*/; do
   ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"
 done
@@ -25,8 +25,8 @@ a child without them runs unguarded: check the hook sync before a wave.
 
 A pinned wave created by an earlier release cannot be released by this one. Close its children
 with `collect --close`, then delete the wave directory (its receipt, snapshot and private `home`,
-which may hold file-backed credentials) by hand, and drop `ref` from `[marketplaces.kadragon]` in
-`config.toml` if an earlier pin left one.
+which may hold file-backed credentials) by hand (`chmod -R u+w` first: the snapshot is read-only),
+and drop `ref` from `[marketplaces.kadragon]` in `config.toml` if an earlier pin left one.
 
 ## Approval checks before a wave
 
