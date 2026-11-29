@@ -1,0 +1,8 @@
+[
+  {"query": "do the weekly grooming pass for our GitHub issues", "should_trigger": true},
+  {"query": "audit our issue triage labels and suggest which old low-priority tickets to close", "should_trigger": true},
+  {"query": "review deferred issues for expired reasons and bring me the decisions", "should_trigger": true},
+  {"query": "choose the next eligible queue item and implement it", "should_trigger": false},
+  {"query": "create milestone tickets from this approved design", "should_trigger": false},
+  {"query": "review this pull request and merge it after CI", "should_trigger": false}
+]
