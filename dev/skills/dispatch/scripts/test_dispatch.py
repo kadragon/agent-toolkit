@@ -727,6 +727,20 @@ class DispatchReceiptTests(DispatchTestCase):
                     launch(args)
                 run.assert_not_called()
 
+    def test_shared_cache_exception_refuses_a_usable_codex_cache(self):
+        args = self.launch_args(Path.cwd(), cli="claude", model="sonnet", task=None,
+                                message="/dev:task-next", bias_exception="shared-cache hold")
+        foreign = {"address": "t9", "state": "live", "parent": "t8"}
+        with (
+            patch("dispatch.hc_json", return_value={"terminals": [foreign]}),
+            patch("dispatch.verify_shared_cache_versions") as verify,
+            patch("dispatch.subprocess.run") as run,
+        ):
+            with self.assertRaisesRegex(SystemExit, "permits cross-home Codex startup"):
+                launch(args)
+        verify.assert_called_once()
+        run.assert_not_called()
+
     def test_shared_cache_exception_requires_a_claude_launch_and_home_address(self):
         for overrides, error in (
             ({}, "shared-cache hold is only supported for Claude launches"),
@@ -1862,15 +1876,37 @@ class DispatchReceiptTests(DispatchTestCase):
             ("abbreviated", pin[:8], "t6", versions, "live wave uses this cache"),
             ("version drift", pin, "t6", {**versions, "dev": "5.1.5"}, "marketplace versions changed"),
             ("missing plugin at pin", pin, "t6", {"guard": "1.0.2"}, "marketplace versions changed"),
+            ("stale installed checkout", pin, "t6", versions, "installed checkout.*does not match"),
+            ("floating third-party", pin, "t6", versions, "marketplace 'third-party' is not pinned"),
+            ("project override", pin, "t6", versions, "cannot verify project marketplace overrides"),
             ("unknown child owner", pin, None, versions, "live wave uses this cache"),
         ):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 home = root / "codex"
+                project = root / "project"
+                project.mkdir()
+                if case == "project override":
+                    (project / "config.toml").write_text('[marketplaces.kadragon]\nref = "main"\n', encoding="utf-8")
                 for plugin, version in versions.items():
                     (home / "plugins/cache/kadragon" / plugin / version).mkdir(parents=True)
                 write_json(home / "dispatch-prepared-cache.json", {"repo": str(root), "versions": versions})
-                (home / "config.toml").write_text(f'[marketplaces.kadragon]\nref = "{ref}"\n', encoding="utf-8")
+                other_ref = "main" if case == "floating third-party" else "e" * 40
+                marketplaces = ['[marketplaces.bundled]\nsource_type = "local"\n']
+                for name, commit in (("kadragon", ref), ("third-party", other_ref)):
+                    source = f"https://example.invalid/{name}.git"
+                    marketplaces.append(f'[marketplaces.{name}]\nsource_type = "git"\n'
+                                        f'source = "{source}"\nref = "{commit}"\n')
+                    checkout = home / ".tmp" / "marketplaces" / name
+                    catalog = checkout / pinned_wave.CATALOG
+                    catalog.parent.mkdir(parents=True)
+                    write_json(catalog, {"name": name})
+                    revision = "a" * 40 if case == "stale installed checkout" and name == "kadragon" else commit
+                    write_json(checkout / ".codex-marketplace-install.json", {
+                        "source_type": "git", "source": source, "ref_name": revision,
+                        "sparse_paths": [], "revision": revision,
+                    })
+                (home / "config.toml").write_text("\n".join(marketplaces), encoding="utf-8")
                 foreign = {"address": "t7", "state": "live", "parent": child_parent}
                 reply = SimpleNamespace(stdout=json.dumps(sibling))
                 with (
@@ -1885,13 +1921,13 @@ class DispatchReceiptTests(DispatchTestCase):
                 ):
                     if error:
                         with self.assertRaisesRegex(SystemExit, error):
-                            launch(self.launch_args(Path.cwd(), parent="t8"))
+                            launch(self.launch_args(project, parent="t8"))
                     else:
-                        launch(self.launch_args(Path.cwd(), parent="t8"))
+                        launch(self.launch_args(project, parent="t8"))
                         report = json.loads(stdout.getvalue())
                         self.assertEqual(report["parent"], "t8")
                         self.assertEqual(report["plugin_versions"], versions)
-                if ref == pin and child_parent:
+                if error in (None, "marketplace versions changed"):
                     ensure.assert_called_once_with(root, pin)
                     remote.assert_called_once_with(root, versions, pin)
                 else:

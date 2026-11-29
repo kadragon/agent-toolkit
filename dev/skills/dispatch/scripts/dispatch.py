@@ -319,10 +319,13 @@ def require_shared_cache_available(children, *, parent=None, preparing=False, pi
                          f"({addresses}); wait for it to finish or use a pinned wave{guidance}")
 
 
-def verify_shared_cache_versions(home, installed, children, parent):
+def verify_shared_cache_versions(home, cwd, installed, children, parent):
     try:
         pin = shared_codex.marketplace_pin(home)
         require_shared_cache_available(children, parent=parent, pinned=pin is not None)
+        cross_home = has_foreign_shared_cache_child(children, parent)
+        if cross_home:
+            shared_codex.verify_git_marketplace_pins(home, cwd, pin)
         prepared = json.loads((home / "dispatch-prepared-cache.json").read_text(encoding="utf-8"))
         repo = Path(prepared["repo"])
         if pin is None:
@@ -336,7 +339,7 @@ def verify_shared_cache_versions(home, installed, children, parent):
             subprocess.SubprocessError) as error:
         raise SystemExit("shared-cache Codex startup withheld: cannot verify marketplace versions for the live wave; "
                          f"prepare the cache between waves or use a pinned wave ({error})") from None
-    plugins_to_check = installed if has_foreign_shared_cache_child(children, parent) else expected
+    plugins_to_check = installed if cross_home else expected
     if installed != prepared["versions"] or any(installed.get(name) != expected.get(name) for name in plugins_to_check):
         raise SystemExit(f"shared-cache Codex startup withheld: marketplace versions changed ({expected}); "
                          "wait for the live wave to finish or use a pinned wave")
@@ -1056,10 +1059,17 @@ def launch_quota(args, model, parent):
             raise SystemExit("shared-cache hold is only supported for Claude launches")
         if not parent:
             raise SystemExit("shared-cache hold requires a home session address; pass --parent")
-        children = shared_cache_children(shared_codex.cache_label(codex_home()))
-        if not has_foreign_shared_cache_child(children, parent):
-            raise SystemExit("shared-cache hold could not be verified: no live child from another home session")
-        return audit
+        home = codex_home().resolve()
+        with lock_shared_cache(home):
+            children = shared_cache_children(shared_codex.cache_label(home))
+            if not has_foreign_shared_cache_child(children, parent):
+                raise SystemExit("shared-cache hold could not be verified: no live child from another home session")
+            try:
+                verify_shared_cache_versions(home, Path(args.cwd).expanduser().resolve(),
+                                             installed_plugin_versions(), children, parent)
+            except SystemExit:
+                return audit
+        raise SystemExit("shared-cache hold could not be verified: the shared cache permits cross-home Codex startup")
 
     if snapshot is None:
         return audit
@@ -1401,7 +1411,7 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
                     children = shared_cache_children(shared_label)
                     versions = installed_plugin_versions()
                     if children:
-                        verify_shared_cache_versions(shared_home, versions, children, home)
+                        verify_shared_cache_versions(shared_home, cwd.resolve(), versions, children, home)
                     if "guard" in versions:
                         try:
                             guard_enabled_at_launch = shared_codex.guard_enabled(shared_home, cwd.resolve())

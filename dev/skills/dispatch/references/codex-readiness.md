@@ -214,10 +214,12 @@ or `dispatch.py send --run <receipt> -- <address> '<first message>'` for an indi
 
 Preparation and dispatch startup share a local lock scoped to the Codex home. Shared-cache
 launches carry a Herdr label for that cache. Run preparation after all labeled children finish.
-Siblings from different Herdr homes can share the cache when
-the marketplace ref is a full commit SHA and the installed versions match both the prepared
-snapshot and the versions at that SHA. Use an explicit Herdr parent when launching from outside a
-home session. For a same-home sibling on an unpinned cache, dispatch warns to run `prepare-codex`
+Siblings from different Herdr homes can share the cache when the installed kadragon plugin versions
+match both the prepared snapshot and the versions at its pinned commit. Each Git marketplace in
+the shared home must point to a full commit SHA and have a matching installed checkout. A project
+marketplace override holds cross-home startup because dispatch cannot verify the effective checkout.
+Use an explicit Herdr parent when launching from outside a home session.
+For a same-home sibling on an unpinned cache, dispatch warns to run `prepare-codex`
 and compares the installed versions with a fresh fetch of the remote head. A failed check or a
 version mismatch holds startup. Standalone Codex startup and dispatch versions predating the label
 can still refresh an unpinned cache.
@@ -232,8 +234,9 @@ check whether a verified wave can run before choosing Claude.
 - For a unit that can launch directly in Claude, use the Claude launch command in Step 4 with
   `--bias-exception 'shared-cache hold'`. Pick the Claude pair for the same task tier from Step 3
   and pass the first message as the positional `MESSAGE`. Use the current Herdr home address
-  (`HC_TERMINAL_ID` or `--parent`). Dispatch checks that a live child with the same cache label
-  belongs to another home and records the exception in `run.json`. This also applies when Codex
+  (`HC_TERMINAL_ID` or `--parent`). Dispatch verifies that a live child with the same cache label
+  belongs to another home and that the cross-home check holds Codex startup, then records the
+  exception in `run.json`. This also applies when Codex
   has expiring passes. Critical Claude quota still requires explicit approval. Use the wait or
   verified wave path for units that require reserved Codex delivery.
 
@@ -246,6 +249,7 @@ move an existing pin, and a `-c` override leaves `config.toml` on the old SHA so
 reverts the snapshot; preparation edits `config.toml` instead. Use a [verified wave](#verified-wave)
 when concurrent work needs a fixed plugin version on an unpinned home.
 [Codex startup implementation](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core-plugins/src/manager.rs#L3139-L3181),
+[checkout verification](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core-plugins/src/marketplace_upgrade.rs#L253-L277),
 [marketplace config type](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/config/src/types.rs#L1291-L1299).
 
 ## Plugin update during a shared-cache wave
