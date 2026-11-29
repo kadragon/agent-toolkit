@@ -24,7 +24,7 @@
   dispatch.py peek RECEIPT [--since-last]
       Print the filtered transcript tail. Every successful peek updates the receipt cursor.
   dispatch.py report-review RESULT
-      Read a Codex pre-merge report from stdin and atomically write ready or blocked.
+      Read a progress or pre-merge report from stdin and atomically write the validated result.
   dispatch.py timing RUN [delivered | start PHASE SHA [--tree] | finish PHASE ATTEMPT OUTCOME
                          | bind-review ATTEMPT HEAD | merged [HEAD]]
       Read timing or record a review/CI attempt or an independently confirmed merge.
@@ -199,6 +199,7 @@ def child_argv(cli, model, effort, message, keep_connectors, result=None, *, tru
         # Herdr requires foreground Codex so commands execute inside its terminal.
         argv = ["codex", "--no-daemon", "--no-alt-screen", "--approve-for-me", "-m", model,
                 "-c", f"model_reasoning_effort={effort}",
+                "-c", "suppress_unstable_features_warning=true",
                 "-c", 'shell_environment_policy.set.PYTHONUTF8="1"',
                 "-c", 'shell_environment_policy.set.PYTHONIOENCODING="utf-8"']
         if trust_hooks:
@@ -668,17 +669,24 @@ def report_review(args):
         validate_result(result)
         if result["status"] not in {"working", "ready", "blocked"}:
             raise ValueError("report-review expects a working, ready, or blocked report")
+        if args.resume_merge and result["status"] != "working":
+            raise ValueError("--resume-merge expects a working report")
+        if args.pause and result["status"] != "ready":
+            raise ValueError("--pause expects a ready report")
+        if (result["status"] == "working" and result["phase"] != "merge" and not args.resume_merge
+                and not {"review", "review_sources"}.intersection(result)):
+            write_atomic(path, raw.decode("utf-8-sig"))
+            return
         receipt = path.with_name("run.json")
+        pending_receipt = path.with_name("launch-pending.json")
+        if not receipt.exists() and pending_receipt.exists():
+            receipt = pending_receipt
         # Preserve the three-source gate for callers that do not have a dispatch receipt.
         run = load_run(receipt, allow_pending=True) if receipt.exists() else None
         required = requires_review_sources(run) if run is not None else True
         pre_merge_stop = dispatch_pre_merge_stop(run or {}) and not args.resume_merge
         raw_limits = ((run or {}).get("handoff") or {}).get("git_limits")
         limits = " ".join(raw_limits.casefold().split()) if isinstance(raw_limits, str) else ""
-        if args.resume_merge and result["status"] != "working":
-            raise ValueError("--resume-merge expects a working report")
-        if args.pause and result["status"] != "ready":
-            raise ValueError("--pause expects a ready report")
         review_gate_candidate = {**result, "status": "ready"} if result["status"] == "working" else result
         gated = gate_review_result(review_gate_candidate, require_review_sources=required)
         if gated["status"] == "ready":
@@ -824,9 +832,12 @@ def pre_merge_stop(cli, message, handoff):
 
 def pre_merge_resume(path, run, cwd):
     reservation = (run.get("handoff") or {}).get("queue_reservation") or {}
-    if run.get("cwd") != str(cwd) or not dispatch_pre_merge_stop(run):
+    if run.get("cwd") != str(cwd):
         return None
-    worktree = reservation.get("worktree")
+    inherited = run.get("pre_merge_resume")
+    if not dispatch_pre_merge_stop(run):
+        return inherited if run.get("sent") is False else None
+    worktree = reservation.get("worktree") or (inherited or {}).get("worktree")
     with suppress(SystemExit):
         result, _ = current_result(path, run)
         worktree = (result or {}).get("worktree") or worktree
@@ -845,6 +856,21 @@ def resumes_pre_merge_stop(resume, cwd, cli, message):
     return worktree is None or Path(worktree).resolve() == (cwd / ".worktrees" / slug).resolve()
 
 
+def review_transfer_fields(message, handoff):
+    if "review_transfer_approval" in handoff:
+        return {"Review transfer approval (verbatim)": handoff["review_transfer_approval"]}
+    if handoff.get("no_standing_review_approval"):
+        return {}
+    if handoff.get("review_transfer_standing") or is_review_command(message):
+        return {"Review transfer approval (standing)": STANDING_REVIEW_TRANSFER}
+    return {}
+
+
+def is_review_command(message):
+    command = review_invocation(message)
+    return bool(command and command[0] in REVIEW_COMMANDS)
+
+
 def first_prompt(cli, message, handoff):
     if not message.strip():
         raise SystemExit("first message is empty")
@@ -857,12 +883,7 @@ def first_prompt(cli, message, handoff):
               "Git limits": handoff["git_limits"]}
     if "additional_git_limits" in handoff:
         fields["Additional Git limits (verbatim)"] = handoff["additional_git_limits"]
-    review_command = review_invocation(message)[0] in REVIEW_COMMANDS
-    if (handoff.get("review_transfer_standing") or (review_command and "review_transfer_approval" not in handoff
-                                                    and not handoff.get("no_standing_review_approval"))):
-        fields["Review transfer approval (standing)"] = STANDING_REVIEW_TRANSFER
-    if "review_transfer_approval" in handoff:
-        fields["Review transfer approval (verbatim)"] = handoff["review_transfer_approval"]
+    fields.update(review_transfer_fields(message, handoff))
     if reservation := handoff.get("queue_reservation"):
         if message.splitlines()[0].split() != [commands[0], "--tree", reservation["ref"]]:
             raise SystemExit("first task must match the reserved worktree unit")
@@ -935,20 +956,23 @@ def launch_handoff(args, cwd):
         "", "n/a", "none", "none specified", "not specified", "unspecified", "tbd",
         "unknown", "unknown limits", "implementation-only", "미지정", "없음",
     }
+    if grant_recorded and not standard_limits:
+        raise SystemExit("--git-grant-recorded needs --git-limits=none, no-push, or pr-only; "
+                         "include the verbatim grant in --request or use --no-git-writes")
     if getattr(args, "no_git_writes", False):
         if standard_limits:
             raise SystemExit("--no-git-writes conflicts with --git-limits that describe a Git grant")
         handoff["git_limits"] = "implementation-only"
         if not no_authority:
             handoff["additional_git_limits"] = args.git_limits
+    elif standard_limits:
+        handoff["git_limits"] = limits
     elif handoff["work_kind"] in {"queue", "new"} and args.git_limits is None:
-        if grant_recorded:
-            raise SystemExit("--git-grant-recorded needs the verbatim grant in --git-limits")
         handoff["git_limits"] = DEFAULT_GIT_LIMITS
-    elif handoff["work_kind"] in {"queue", "new"} and (no_authority or not (standard_limits or grant_recorded)):
-        raise SystemExit("--git-limits must carry a verified user grant; omit it for the dispatch default "
-                         "through merge, use --git-grant-recorded with a verbatim free-form grant, or "
-                         "use --no-git-writes for implementation-only work")
+    elif handoff["work_kind"] in {"queue", "new"}:
+        raise SystemExit("--git-limits must use none, no-push, or pr-only for a verified user grant; "
+                         "omit it for the dispatch default through merge, include a separately verified "
+                         "grant in --request with --git-grant-recorded, or use --no-git-writes")
     elif not limits:
         raise SystemExit("--git-limits must not be blank")
     approval = getattr(args, "review_transfer_approval", None)
@@ -1336,9 +1360,10 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
             print(f"dispatch timing unavailable: {error}", file=sys.stderr)
 
     if args.cli == "claude":
-        # The first prompt can report before Herdr returns a terminal address.
+        # Older reporting helpers look only for run.json, which requires a terminal address.
         try:
-            write_json(receipt, {"launch_pending": True, "handoff": handoff, **launch_policy})
+            write_json(receipt.with_name("launch-pending.json"),
+                       {"launch_pending": True, "handoff": handoff, **launch_policy})
         except OSError as error:
             raise SystemExit(f"Claude launch withheld; could not publish review policy: {error}") from None
         save_launch_timing()
@@ -1877,9 +1902,10 @@ def send_task(args, run_path):
     warning_count = None
     warning_page = 0
     next_warning_page = 1
+    startup_page_count = None
     saw_bypass_notice = False
     warning_withheld = f"{address}: task withheld; inspect the Codex warning with F2"
-    dismissed_startup_warnings = False
+    dismissed_warning_turn = None
     closing_warning = None
     closing_warning_until = 0
     try:
@@ -1895,15 +1921,16 @@ def send_task(args, run_path):
                 raise SystemExit(f"{address}: task withheld; inspect the Codex hook status with /hooks")
             position = startup_warning_page(text) if screen == "warning-view" else None
             if closing_warning is not None and screen != "waiting":
-                if time.monotonic() < closing_warning_until:
-                    closing_warning = reconcile_startup_warning_page(position, closing_warning)
-                    if closing_warning is not None:
-                        time.sleep(SCREEN_POLL_SECONDS)
-                        continue
+                matching = reconcile_startup_warning_page(position, closing_warning)
+                if matching is not None:
+                    if time.monotonic() >= closing_warning_until:
+                        raise SystemExit(warning_withheld)
+                    closing_warning = matching
+                    time.sleep(SCREEN_POLL_SECONDS)
+                    continue
                 closing_warning = None
             if screen in {"warning", "warning-view"}:
-                if (not run or run.get("wave") or run.get("trust_hooks") is not True or run["sent"] is not False
-                        or dismissed_startup_warnings):
+                if not run or run.get("wave") or run.get("trust_hooks") is not True or run["sent"] is not False:
                     raise SystemExit(warning_withheld)
                 if screen == "warning-view":
                     if position is None:
@@ -1912,9 +1939,17 @@ def send_task(args, run_path):
                     if warning_count is None:
                         # A viewer already open at startup can be on any page.
                         next_warning_page = page
+                    count_changed = warning_count is not None and count != warning_count
                     if (page > count or page not in (warning_page, next_warning_page)
-                            or (warning_count is not None and count != warning_count)):
+                            or (count_changed and (warning_page == 0 or count < warning_count))):
                         raise SystemExit(warning_withheld)
+                    if startup_page_count is None:
+                        startup_page_count = count
+                    # Only the weekly usage notice may be appended or appear in a later viewer.
+                    if ((dismissed_warning_turn is not None or page > startup_page_count)
+                            and not WEEKLY_LIMIT_NOTICE.fullmatch(notice)):
+                        raise SystemExit(warning_withheld)
+                    warning_count = count
                     if page == next_warning_page:
                         rewinding = page > 1 and (warning_page == 0 or page < warning_page)
                         if not rewinding:
@@ -1925,16 +1960,18 @@ def send_task(args, run_path):
                         verify_terminal(run, terminal)
                         # Herdr can report working while the local warning viewer owns the input.
                         turn = terminal["turn"]
+                        expected_turn = warning_turn if warning_turn is not None else dismissed_warning_turn
                         if (terminal["state"] != "live" or turn not in (0, 1)
-                                or (warning_turn is not None and turn != warning_turn)):
+                                or (expected_turn is not None and turn != expected_turn)):
                             raise SystemExit(warning_withheld)
                         if rewinding:
                             hc_json("keys", address, "left")
                             next_warning_page = page - 1
                         elif page == count:
                             hc_json("keys", address, "esc")
-                            warning_turn = None
-                            dismissed_startup_warnings = True
+                            dismissed_warning_turn = turn
+                            warning_turn, warning_count, warning_page = None, None, 0
+                            next_warning_page = 1
                             closing_warning = position
                             closing_warning_until = min(deadline, time.monotonic() + WARNING_CLOSE_SETTLE_SECONDS)
                             time.sleep(SCREEN_POLL_SECONDS)
@@ -1943,7 +1980,7 @@ def send_task(args, run_path):
                             # Codex dismisses visited pages on Esc. Check all pages before closing.
                             hc_json("keys", address, "right")
                             next_warning_page = page + 1
-                        warning_turn, warning_count, warning_page = turn, count, page
+                        warning_turn, warning_page = turn, page
                 elif warning_turn is None:
                     footer = "\n".join(text.rstrip().splitlines()[-2:])
                     counts = WARNING_FOOTER.findall(footer)
@@ -1953,7 +1990,8 @@ def send_task(args, run_path):
                     verify_terminal(run, terminal)
                     turn = terminal["turn"]
                     if (terminal["state"] != "live" or (terminal.get("status") or {}).get("state") != "idle"
-                            or not (turn == 0 or (turn == 1 and startup_composer(text)))):
+                            or not (turn == 0 or (turn == 1 and startup_composer(text)))
+                            or (dismissed_warning_turn is not None and turn != dismissed_warning_turn)):
                         raise SystemExit(warning_withheld)
                     hc_json("keys", address, "f2")
                     warning_turn, warning_count = turn, count
@@ -1986,7 +2024,7 @@ def send_task(args, run_path):
                 terminal = hc_json("get", address)
                 if run:
                     verify_terminal(run, terminal)
-                if dismissed_startup_warnings and terminal["state"] != "live":
+                if dismissed_warning_turn is not None and terminal["state"] != "live":
                     raise SystemExit(f"{address}: task withheld; Codex exited after closing the warning")
                 status = (terminal.get("status") or {}).get("state")
                 if resend:
@@ -2033,6 +2071,16 @@ def send_task(args, run_path):
                 else:
                     print("warning: legacy receipt has no handoff metadata; include the original request, "
                           "assigned unit, and Git limits in the first message", file=sys.stderr)
+            elif is_review_command(message):
+                handoff = run.get("handoff", {})
+                fields = review_transfer_fields(message, handoff)
+                if not fields and handoff.get("no_standing_review_approval"):
+                    fields["Review transfer approval (restricted)"] = (
+                        "Standing approval was withheld for this dispatch. Verify a separate user grant before transfer."
+                    )
+                if fields:
+                    metadata = json.dumps(fields, ensure_ascii=False, indent=2)
+                    message += f"\n\n<dispatch-handoff>\n{metadata}\n</dispatch-handoff>"
             message += "\n\n" + report_instruction(
                 run_path.with_name("result.json"),
                 require_review_sources=requires_review_sources(run),
@@ -2376,6 +2424,8 @@ def screen_stop_reason(snapshot, cli):
             continue
         if reason := notice_reason(notice):
             return reason
+        if cli == "codex" and row.startswith("⚠") and PLUGIN_HOOK_FAILURE.match(row):
+            return STOP_HOOKS
     if cli == "codex" and CODEX_HOOK_FAILED.search("\n".join(lines)):
         return STOP_HOOKS
     return None
@@ -2861,10 +2911,10 @@ def main(argv):
     launch_parser.add_argument("--work-kind", choices=["queue", "new", "standalone"], required=True)
     launch_parser.add_argument("--request", required=True, help="verbatim original user request")
     launch_parser.add_argument("--unit", required=True, help="assigned unit")
-    launch_parser.add_argument("--git-limits", help="verbatim Git grant and limits (required unless --no-git-writes)")
+    launch_parser.add_argument("--git-limits", help="Git limit for the child contract, or additional restrictions with --no-git-writes")
     git_mode = launch_parser.add_mutually_exclusive_group()
     git_mode.add_argument("--git-grant-recorded", action="store_true",
-                          help="confirm that free-form --git-limits records the verified user grant")
+                          help="confirm that --request includes a verified user grant for the selected Git limit")
     git_mode.add_argument("--no-git-writes", action="store_true", help="hand off implementation-only work")
     launch_parser.add_argument("--review-transfer-approval", help="verbatim user grant for reviewer data transfer")
     launch_parser.add_argument("--no-standing-review-approval", action="store_true",
