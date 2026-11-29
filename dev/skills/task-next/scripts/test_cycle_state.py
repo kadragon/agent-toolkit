@@ -111,16 +111,28 @@ class RecoveryTest(unittest.TestCase):
         self.git("checkout", "-q", "fix/example")
         self.state("authorize", "--action", "integrate", "--branch", "fix/example")
 
-    def lite_block(self):
+    def lite_block(self, *, base=None, floor_head=None, reviewed_head=None):
         skill = Path(__file__).parents[2] / "task-review-cycle/SKILL.md"
         lite = skill.read_text().split("**Lite path**", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
         lite = lite.replace('FEATURE_BRANCH="<from Setup>"', 'FEATURE_BRANCH="fix/example"')
         lite = lite.replace('BASE_BRANCH="<from Setup>"', 'BASE_BRANCH="main"')
+        base = base or self.git("rev-parse", "main")
+        reviewed_head = reviewed_head or self.git("rev-parse", "HEAD")
+        lite = lite.replace("<base SHA from the lite floor result>", base)
+        lite = lite.replace("<head SHA from the lite floor result>", floor_head or reviewed_head)
+        lite = lite.replace("<verified candidate SHA covering the review and final checks>", reviewed_head)
         return lite.replace("<absolute task-next skill directory>", str(Path(__file__).parents[1].resolve()))
+
+    def lite_origin(self):
+        origin = self.repo / ".git" / "fixture-origin"
+        self.git("init", "-q", "--bare", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        self.git("push", "-q", "origin", "main")
 
     def test_lite_checkout_failure_stops_before_merge_and_push(self):
         # A failed base checkout must not fall through to a no-op merge on the feature branch and
         # a push of the untouched base, which reads as a completed lite merge.
+        self.lite_origin()
         self.state("save", text=contract() + self.authority())
         (self.repo / "code.txt").write_text("feature\n")
         self.git("add", ".")
@@ -129,15 +141,13 @@ class RecoveryTest(unittest.TestCase):
         result = subprocess.run(["bash", "-x", "-c", self.lite_block()], cwd=self.repo,
                                 capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("+ git merge", result.stderr)
+        self.assertIn("+ git checkout main", result.stderr)
+        self.assertNotIn("+ git merge ", result.stderr)
         self.assertNotIn("+ git push", result.stderr)
 
     def test_lite_merge_conflict_aborts_and_returns_to_feature(self):
         # A conflicted lite merge must not leave the base checkout half-merged for recovery to trip on.
-        origin = Path(self.temp.name + "-origin.git")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(origin)]))
-        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-        self.git("remote", "add", "origin", str(origin))
+        self.lite_origin()
         self.state("save", text=contract() + self.authority())
         (self.repo / "code.txt").write_text("feature\n")
         self.git("add", ".")
@@ -155,33 +165,113 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "main"), before)
         self.assertFalse((self.repo / ".git" / "MERGE_HEAD").exists())
 
+    def test_lite_rejects_advanced_base(self):
+        self.lite_origin()
+        self.state("save", text=contract() + self.authority())
+        (self.repo / "notes.md").write_text("notes\n")
+        self.git("add", "notes.md")
+        self.commit()
+        floor_base = self.git("rev-parse", "main")
+        reviewed = self.git("rev-parse", "HEAD")
+
+        self.git("checkout", "-qb", "other-base", "main")
+        (self.repo / "base-update.md").write_text("base advanced\n")
+        self.git("add", "base-update.md")
+        self.commit()
+        self.git("push", "-q", "origin", "other-base:main")
+        self.git("checkout", "-q", "fix/example")
+        stale_base = self.lite_block(base=floor_base, reviewed_head=reviewed)
+        result = subprocess.run(["bash", "-x", "-c", stale_base], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("+ git checkout main", result.stderr)
+        self.assertEqual(self.git("rev-parse", "main"), floor_base)
+
+    def test_lite_rejects_unreviewed_feature_head(self):
+        self.lite_origin()
+        self.state("save", text=contract() + self.authority())
+        (self.repo / "notes.md").write_text("notes\n")
+        self.git("add", "notes.md")
+        self.commit()
+        floor_base = self.git("rev-parse", "main")
+        reviewed = self.git("rev-parse", "HEAD")
+        (self.repo / "notes.md").write_text("feature advanced\n")
+        self.git("add", "notes.md")
+        self.commit()
+        stale_head = self.lite_block(base=floor_base, reviewed_head=reviewed)
+        result = subprocess.run(["bash", "-x", "-c", stale_head], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("+ git checkout main", result.stderr)
+        self.assertEqual(self.git("rev-parse", "main"), floor_base)
+
+    def test_lite_merges_and_pushes_the_reviewed_commit(self):
+        self.lite_origin()
+        self.git("config", "user.name", "test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.hooksPath", "/dev/null")
+        self.state("save", text=contract() + self.authority())
+        (self.repo / "notes.md").write_text("notes\n")
+        self.git("add", "notes.md")
+        self.commit()
+        floor = self.risk_floor("--lite")
+        self.assert_floor(floor, "lite-eligible")
+        result = subprocess.run(
+            ["bash", "-c", self.lite_block(base=floor["base"], reviewed_head=floor["head"])],
+            cwd=self.repo, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("rev-parse", "main^2"), floor["head"])
+        self.assertEqual(self.git("rev-parse", "main"), self.git("rev-parse", "refs/remotes/origin/main"))
+
+    def test_lite_base_ref_survives_unrelated_fetch(self):
+        self.lite_origin()
+        script = self.repo / "dev" / "setup.sh"
+        script.parent.mkdir()
+        script.write_text("echo ready\n")
+        self.git("add", "dev")
+        self.commit()
+        self.git("push", "-q", "origin", "fix/example")
+        self.git("fetch", "-q", "origin", "fix/example")
+        self.assertEqual(self.git("rev-parse", "FETCH_HEAD"), self.git("rev-parse", "HEAD"))
+        result = self.risk_floor("--lite", base="refs/remotes/origin/main")
+        self.assert_floor(result, "hub", "shipped-script")
+        self.assertEqual(result["base"], self.git("rev-parse", "main"))
     def test_lite_gates_precede_route_and_effects(self):
         skill = Path(__file__).parents[2] / "task-review-cycle/SKILL.md"
         text = skill.read_text()
         route = text.index("Hub path — push")
         self.assertLess(text.index("authorize --action base-merge"), route)
-        self.assertLess(text.index("base-push`; both must pass"), route)
+        self.assertLess(text.index("--action base-push`; both must pass"), route)
         lite = text[text.index("**Lite path**"):]
         self.assertLess(lite.index("--action base-merge"), lite.index("git merge --no-ff"))
         self.assertLess(lite.index("--action base-push"), lite.index('git push origin'))
         for filename in ("batch.md", "tree.md", "edge-cases.md"):
             self.assertIn("git-authorization.md", (Path(__file__).parents[1] / "references" / filename).read_text())
 
-    def floor_hit(self, cwd=None, *, receipt=None):
-        """Run risk-routing.md's floor block in `cwd` (default: the repo) and return FLOOR_HIT."""
+    def risk_floor(self, *flags, cwd=None, receipt=None, base="main", ok=True):
+        """Run the documented entry point against a committed Git fixture."""
         skill_dir = Path(__file__).parents[2] / "task-review-cycle"
         floor = (skill_dir / "references/risk-routing.md").read_text()
         floor = floor.split("**Floor**", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
-        floor = floor.replace("<absolute parent directory of the loaded SKILL.md>", str(skill_dir.resolve()))
-        floor = floor.replace("<from authorization route: --no-hub or empty>", "--no-hub")
-        receipt_path = shlex.quote(str(receipt) if receipt is not None else "")
+        floor = floor.replace('"<absolute parent directory of the loaded SKILL.md>"', shlex.quote(str(skill_dir)))
+        floor = floor.replace('"<base branch from Setup or refreshed base ref>"', shlex.quote(base))
         floor = floor.replace(
-            '"<assigned absolute run.json path, or empty for a non-dispatched run>"', receipt_path,
+            '"<assigned absolute run.json path, or empty for a non-dispatched run>"',
+            shlex.quote(str(receipt)) if receipt is not None else "''",
         )
-        result = subprocess.run(["bash", "-c", floor + '\nprintf "%s" "$FLOOR_HIT"'],
+        floor = floor.replace("ROUTE_FLAGS=()", f"ROUTE_FLAGS=({shlex.join(flags)})")
+        result = subprocess.run(["bash", "-c", floor],
                                 cwd=cwd or self.repo, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout
+        self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+        if not ok:
+            self.assertEqual(result.stdout, "")
+        return json.loads(result.stdout) if ok else result.stderr
+
+    def assert_floor(self, result, route, *reasons):
+        self.assertEqual(result["route"], route)
+        self.assertEqual({reason["code"] for reason in result["reasons"]}, set(reasons))
+        self.assertEqual(result["ci_required"], bool(reasons))
+        self.assertEqual(result["claude_effort"], "high" if "security-path" in reasons else None)
 
     def test_linked_worktree_floors_to_hub(self):
         # A worktree cycle (cycle.md → *Worktree cycle*) cannot run the lite merge's
@@ -189,44 +279,113 @@ class RecoveryTest(unittest.TestCase):
         (self.repo / "notes.md").write_text("lite-eligible change\n")
         self.git("add", ".")
         self.commit()
-        self.assertEqual(self.floor_hit(), "")
+        self.assert_floor(self.risk_floor(), "lite-eligible")
         wt = self.repo / ".worktrees" / "linked"
         self.git("worktree", "add", "-qb", "harness/linked", str(wt))
-        self.assertIn("linked-worktree", self.floor_hit(cwd=wt))
+        self.assert_floor(self.risk_floor("--lite", cwd=wt), "hub", "linked-worktree")
 
     def test_dispatched_review_policy_floors_to_hub(self):
         receipt = self.repo / "run.json"
-        self.assertEqual(self.floor_hit(), "")
-        self.assertEqual(self.floor_hit(receipt=receipt), "three-source-review")
-        for policy, expected in (
-            ({"review_policy": "three-source"}, "three-source-review"),
-            ({"review_policy": "head-bound", "require_review_sources": True}, ""),
-            ({"require_review_sources": True}, "three-source-review"),
-            ({"review_policy": "unknown"}, "three-source-review"),
-            ({}, ""),
+        self.assert_floor(self.risk_floor(), "lite-eligible")
+        self.assert_floor(self.risk_floor(receipt=receipt), "hub", "three-source-review")
+        for policy, required in (
+            ({"review_policy": "three-source"}, True),
+            ({"review_policy": "head-bound", "require_review_sources": True}, False),
+            ({"require_review_sources": True}, True),
+            ({"require_review_sources": False}, False),
+            ({"review_policy": "unknown"}, True),
+            ({}, False),
         ):
             with self.subTest(policy=policy):
                 receipt.write_text(json.dumps(policy), encoding="utf-8")
-                self.assertEqual(self.floor_hit(receipt=receipt), expected)
+                result = self.risk_floor("--lite", receipt=receipt)
+                if required:
+                    self.assert_floor(result, "hub", "three-source-review")
+                else:
+                    self.assert_floor(result, "lite-eligible")
+
+    def test_risk_floor_fails_on_invalid_inputs(self):
+        receipt = self.repo / "run.json"
+        for payload in ("{", "null", "[]"):
+            with self.subTest(payload=payload):
+                receipt.write_text(payload, encoding="utf-8")
+                self.assertIn("risk_floor:", self.risk_floor(receipt=receipt, ok=False))
+        self.assertIn("risk_floor:", self.risk_floor(base="missing-base", ok=False))
+
+    def test_explicit_routes_and_required_checks(self):
+        self.assert_floor(self.risk_floor("--lite"), "lite-eligible")
+        for flag, reason in (
+            ("--pr", "pr-requested"),
+            ("--panel", "panel-requested"),
+            ("--panel-running", "panel-running"),
+            ("--hub-required", "hub-required"),
+            ("--ci-required", "ci-required"),
+        ):
+            with self.subTest(flag=flag):
+                self.assert_floor(self.risk_floor("--lite", flag), "hub", reason)
+                self.assert_floor(self.risk_floor(flag, "--no-hub"), "local", reason)
+
+    def test_risk_floor_reports_candidate_paths(self):
+        self.git("config", "diff.renames", "true")
+        self.git("mv", "code.txt", "moved.txt")
+        self.git("update-index", "--chmod=+x", "moved.txt")
+        (self.repo / "AUTH.MD").write_text("policy\n")
+        binary = self.repo / "data.bin"
+        binary.write_bytes(b"\x00\x01\xff")
+        # Tabs and newlines force display quoting in non-NUL Git output.
+        script = self.repo / "dev" / "task\tname\n.py"
+        script.parent.mkdir()
+        script.write_text("pass\n")
+        self.git("add", "AUTH.MD", "data.bin", "dev")
+        self.commit()
+        result = self.risk_floor("--lite")
+        self.assert_floor(result, "hub", "security-path", "binary", "mode-change", "rename", "shipped-script")
+        self.assertEqual(result["head"], self.git("rev-parse", "HEAD"))
+        self.assertEqual({entry["code"]: entry["path"] for entry in result["reasons"]}, {
+            "security-path": "AUTH.MD", "binary": "data.bin", "mode-change": "moved.txt",
+            "rename": "moved.txt", "shipped-script": "dev/task\tname\n.py",
+        })
+        rename = next(item for item in result["reasons"] if item["code"] == "rename")
+        self.assertEqual(rename["previous_path"], "code.txt")
+
+    def test_risk_floor_handles_binary_rename_and_more_numstat_records(self):
+        self.git("config", "diff.renames", "true")
+        (self.repo / "b.bin").write_bytes(b"\x00" * 128)
+        self.git("add", "b.bin")
+        self.commit()
+        base = self.git("rev-parse", "HEAD")
+        self.git("mv", "code.txt", "a.txt")
+        self.git("mv", "b.bin", "c.bin")
+        self.commit()
+        result = self.risk_floor(base=base)
+        self.assert_floor(result, "hub", "rename", "binary")
+        self.assertIn({"code": "binary", "path": "c.bin"}, result["reasons"])
 
     def test_lite_step4_script_fix_reroutes_to_hub(self):
         # Lite was routed on the pre-review diff; a review fix adding a shipped script must not
         # merge on that stale route.
         skill_dir = Path(__file__).parents[2] / "task-review-cycle"
-        floor_hit = self.floor_hit
-
         (self.repo / "notes.md").write_text("lite-eligible change\n")
         self.git("add", ".")
         self.commit()
-        self.assertEqual(floor_hit(), "")
+        base = self.git("rev-parse", "main")
+        initial = self.risk_floor("--lite")
+        self.assert_floor(initial, "lite-eligible")
         script = self.repo / "dev/skills/demo/scripts/fix.sh"
         script.parent.mkdir(parents=True)
         script.write_text("echo fixed\n")
+        self.assertEqual(self.risk_floor("--lite"), initial)
         self.git("add", ".")
         self.commit()
-        self.assertNotEqual(floor_hit(), "")
-        lite = (skill_dir / "SKILL.md").read_text().split("**Lite path**", 1)[1]
-        self.assertLess(lite.index("FLOOR_HIT"), lite.index("git merge --no-ff"))
+        repaired = self.risk_floor("--lite", base=base)
+        self.assert_floor(repaired, "hub", "shipped-script")
+        self.assertNotEqual(initial["head"], repaired["head"])
+        skill = (skill_dir / "SKILL.md").read_text()
+        floor = "`references/risk-routing.md` → *Floor*"
+        step1 = skill.split("## Step 1:", 1)[1].split("## Step 2:", 1)[0]
+        self.assertLess(step1.index(floor), step1.index("Hub path — push"))
+        lite = skill.split("**Lite path**", 1)[1]
+        self.assertLess(lite.index(floor), lite.index("git merge --no-ff"))
 
     def test_lite_denial_exits_before_checkout_or_merge(self):
         self.state("save", text=contract() + self.authority("pr-only"))
