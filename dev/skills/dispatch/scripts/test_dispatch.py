@@ -53,6 +53,7 @@ from dispatch import (
     resumes_pre_merge_stop,
     send,
     send_wave,
+    shared_cache_launch_label,
     terminal_name,
     timing,
     transcript_echoed,
@@ -693,6 +694,31 @@ class DispatchReceiptTests(DispatchTestCase):
                 audit = json.loads(receipt.read_text(encoding="utf-8"))
                 self.assertEqual(audit["bias_exception"], "shared-cache hold")
                 self.assertNotIn("user_pin_reason", audit)
+
+    def test_route_shared_cache_hold_checks_the_launch_directory(self):
+        self.quota.return_value = {**QUOTA_OK, "bias": "codex", "effective_bias": "codex",
+                                   "prefer_expiring_passes": True}
+        foreign = {"address": "t9", "state": "live", "parent": "t8"}
+        args = ["route", "--tier", "mid", "--parent", "t6", "--bias-exception", "shared-cache hold"]
+        with (
+            patch("dispatch.hc_json", return_value={"terminals": [foreign]}) as hc,
+            patch("dispatch.shared_cache_launch_label", wraps=shared_cache_launch_label) as verify,
+        ):
+            with self.assertRaisesRegex(SystemExit, "shared-cache hold requires --cwd"):
+                main(args)
+            hc.assert_not_called()
+            with (
+                tempfile.TemporaryDirectory(prefix="route target ") as directory,
+                TextIOWrapper(BytesIO(), encoding="utf-8") as out,
+                redirect_stdout(out),
+            ):
+                main([*args, "--cwd", directory])
+                out.flush()
+                self.assertEqual(json.loads(out.buffer.getvalue())["launch_args"], [
+                    "--cli", "claude", "--model", "sonnet", "--effort", "medium",
+                    "--bias-exception", "shared-cache hold", "--parent", "t6", "--cwd", directory,
+                ])
+                self.assertEqual(verify.call_args.args[1], Path(directory).resolve())
 
     def test_shared_cache_exception_requires_a_live_foreign_home_child(self):
         self.quota.return_value = {**QUOTA_OK, "bias": "codex", "effective_bias": "codex"}
@@ -5352,6 +5378,94 @@ class LaunchQuotaTests(unittest.TestCase):
             "--work-kind", "standalone", "--request", "Example", "--unit", "Example",
             "--git-limits", "not specified", *options, *first_message,
         ], env=self.env, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+
+    def plan(self, tier, *options):
+        return subprocess.run([
+            sys.executable, "-I", str(SCRIPTS / "dispatch.py"), "route", "--tier", tier, *options,
+        ], env=self.env, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+
+    def assert_route(self, tier, cli, model, effort, *options):
+        result = self.plan(tier, *options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        route = json.loads(result.stdout)
+        self.assertEqual((route["cli"], route["model"], route["effort"]), (cli, model, effort))
+        self.assertEqual(route["launch_args"][:6], ["--cli", cli, "--model", model, "--effort", effort])
+        return route
+
+    def test_route_classification_and_effective_quota_bias(self):
+        for usage, tier, cli, model, effort, options in (
+            ((10, 10), "low", "codex", "luna", "high", ()),
+            ((10, 10), "low", "codex", "luna", "medium", ("--short-lookup",)),
+            ((10, 10), "mid", "codex", "sol", "medium", ()),
+            ((10, 10), "mid", "claude", "opus", "xhigh", ("--task-effort", "xhigh")),
+            ((10, 10), "top", "claude", "opus", "medium", ()),
+            ((10, 10), "top", "codex", "sol", "medium", ("--reserved-wave",)),
+            ((10, 10), "writing", "codex", "terra", "high", ("--task-effort", "high")),
+            ((80, 10), "top", "codex", "sol", "high", ("--task-effort", "high")),
+            ((10, 80), "low", "claude", "haiku", "low", ("--short-lookup",)),
+            ((10, 80), "mid", "claude", "sonnet", "medium", ()),
+            ((10, 80), "top", "claude", "opus", "high", ("--task-effort", "high")),
+            ((10, 80), "writing", "claude", "sonnet", "xhigh", ("--task-effort", "xhigh")),
+        ):
+            with self.subTest(usage=usage, tier=tier, options=options):
+                self.write_usage(*usage)
+                self.assert_route(tier, cli, model, effort, *options)
+        self.write_usage(10, 80)
+        denied = self.plan("mid", "--reserved-wave")
+        self.assertEqual(denied.returncode, 1)
+        self.assertIn("quota bias claude refuses codex sol/medium", denied.stderr)
+
+    def test_route_carries_escalation_floor_to_later_phases(self):
+        self.write_usage(10, 80)
+        self.assert_route("low", "claude", "sonnet", "high", "--floor", "sol", "high")
+        self.assert_route("mid", "claude", "opus", "xhigh", "--floor", "sol", "xhigh")
+        self.assert_route("top", "claude", "opus", "medium", "--floor", "terra", "xhigh")
+        self.write_usage(10, 10)
+        self.assert_route("writing", "codex", "terra", "xhigh", "--floor", "terra", "xhigh")
+        self.write_usage(80, 10)
+        held = self.plan("mid", "--floor", "opus", "high")
+        self.assertIn("requires --bias-exception", held.stderr)
+        self.assert_route("mid", "claude", "opus", "high",
+                          "--floor", "opus", "high", "--bias-exception", "auth")
+
+    def test_route_expiring_pass_exceptions_also_apply_at_launch(self):
+        self.write_usage(80, 10)
+        options = ("--task-effort", "xhigh", "--bias-exception", "Security: audit")
+        self.assert_route("top", "claude", "opus", "xhigh", *options)
+        (self.codex / "reset-passes.json").write_text(
+            json.dumps([(self.now + dt.timedelta(hours=1)).isoformat()]), encoding="utf-8")
+        denied = self.plan("top", *options)
+        self.assertEqual(denied.returncode, 1)
+        self.assertIn("requires --bias-exception with one of: production DB, deploy", denied.stderr)
+
+        route = self.assert_route("top", "claude", "opus", "xhigh",
+                                  "--task-effort", "xhigh", "--bias-exception", "Production DB: dry run")
+        cli, model, effort = route["cli"], route["model"], route["effort"]
+        launch = self.preview(cli, model, *route["launch_args"][6:], effort=effort)
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        self.assertEqual(json.loads(launch.stdout)["bias_exception"], route["bias_exception"])
+
+    def test_route_overrides_apply_independently_with_critical_gate(self):
+        self.write_usage(10, 80)
+        route = self.assert_route("mid", "codex", "sol", "medium", "--cli", "codex")
+        self.assertEqual(route["launch_args"][6:], ["--user-pinned"])
+        self.assert_route("top", "claude", "claude-sonnet-4-6", "medium", "--model", "claude-sonnet-4-6")
+        self.assert_route("low", "claude", "haiku", "low", "--effort", "low")
+        self.write_usage(10, 90)
+        denied = self.plan("mid", "--cli", "codex")
+        self.assertEqual(denied.returncode, 1)
+        self.assertIn("codex quota is critical", denied.stderr)
+        route = self.assert_route("mid", "codex", "sol", "medium", "--cli", "codex", "--approve-critical")
+        self.assertEqual(route["launch_args"][6:], ["--user-pinned", "--approve-critical"])
+        for options, error in (
+            (("--model", "gpt-6-astra"), "dispatch never launches"),
+            (("--model", "luna", "--effort", "ultra"), "luna does not support ultra"),
+            (("--cli", "claude", "--model", "luna"), "belongs to codex"),
+        ):
+            with self.subTest(options=options):
+                rejected = self.plan("low", *options)
+                self.assertEqual(rejected.returncode, 1)
+                self.assertIn(error, rejected.stderr)
 
     def test_codex_bias_requires_a_named_exception_for_opus_and_refuses_lower_tiers(self):
         self.write_usage(80, 10)

@@ -1,6 +1,6 @@
 ---
 name: dispatch
-version: 3.15.0
+version: 3.16.0
 description: >-
   Dispatch work from a home repo to a child Codex or Claude Code session in another repo listed in
   the home's repos/*.md, using Herdr (`hc run`). Use when the user asks to
@@ -60,61 +60,55 @@ The task skills own the working-tree gate.
 
 ## 3. Pick CLI, model and effort
 
-Route by rules, not by a guess at the outcome: give each session the cheapest pair that can
-finish it, and escalate on evidence. Pick the two independently — the model by the capability
-the work needs, the effort by how ambiguous or risky it is. The user naming a CLI, model or
-effort overrides the routing tables. The bans on `fable` and `astra` and the critical gate still apply.
-Name Codex models by family — `luna`, `terra`, `sol`; the launcher resolves each to a slug (`references/model-effort.md`).
-Tiers are equal across CLIs: `haiku` = `luna` < `sonnet` < `opus` = `sol`; `terra` takes only writing and visual work.
-Pick the tier by capability, then the CLI by quota bias.
-A subagent's spawner picks its model and effort per spawn (Claude Agent `model`/`effort`, Codex agent fields) by these tiers.
+Classify the task by capability and effort before routing. Choose the cheapest tier that can
+finish it and escalate on evidence. A subagent's spawner uses these tiers for its model and effort.
 
-For wave planning, run `python3 -I "<dispatch>/scripts/quota.py" --refresh-if-stale`. Use its `effective_bias`
-in the table and its `bias` in [Size a wave](references/launch-handoff.md#size-a-wave). The launcher
-reruns the quota check from cache and saves the snapshot and any override in `run.json`.
-See `references/quota-snapshot.md` for refresh warnings, pass files, and a manual refresh after redemption.
+| Tier | When |
+|------|------|
+| `low` | Factual lookups and clear, repeatable or mechanical edits with nothing to decide |
+| `mid` | Ordinary features, fixes or reviews with settled scope |
+| `top` | Open-ended design or review, uncertain diagnosis or substantial domain judgment |
+| `writing` | Prose, docs, UI or image review with settled scope. Use a coding tier for coding and code review. |
 
-| bias | Change |
-|------|--------|
-| `none` | the tables as written |
-| `codex` | Top-tier work goes to `sol`. For `opus`, pass `--bias-exception` with `unknown-cause debugging`, `open grill/spec`, `security`, `auth`, `data migration`, `production DB` or `deploy`. |
-| `claude` | Route `luna` to `haiku`, mid-tier `sol` below `xhigh` to `sonnet`, top-tier `sol/high` to `opus/high`, and `terra` to `sonnet` at the chosen effort. Carry any escalation floor. |
-
-- With `prefer_expiring_passes`, use `xhigh` for top-tier work when warranted. Only `production DB` and `deploy` qualify as task-based exceptions.
-- For a [shared-cache hold](references/codex-readiness.md#before-a-shared-cache-codex-wave), check the verified Codex wave before the same-tier Claude fallback when `bias` is `codex` and `prefer_expiring_passes` is set.
-- Launch: use `--user-pinned` for an explicit user choice. For a `critical` CLI
-  (check `raw_state` when present), pass `--approve-critical` only with the user's approval.
-  An exception category may be followed by `: detail`. Report any quota warnings.
-- Escalation uses the wave's effective bias and `references/escalation.md`.
-
-Model tier — capability; a pair gives the starting effort (Default CLI applies under bias `none`):
-
-| Tier | Claude | Codex | Default CLI | When |
-|------|--------|-------|-------------|------|
-| low | `haiku/medium` | `luna/high` | Codex | factual lookups and clear, repeatable or mechanical edits with nothing to decide |
-| mid | `sonnet/medium` | `sol/medium` | Codex | ordinary features, fixes or reviews with settled scope |
-| top | `opus` | `sol` | Claude | open-ended design or review, uncertain diagnosis, work requiring substantial domain judgment, or work starting at xhigh |
-| writing / visual | `sonnet` | `terra` | Codex | prose, docs, UI or image review with settled scope; never coding or code review |
-
-Effort — ambiguity and risk, never below the starting pair (`opus` and `sol` start at `medium`); a short lookup
-that edits no file may start one lower (`haiku/low`, `luna/medium`); `max`/`ultra` only on request, never `ultra` on luna:
-
-| Effort | When |
+| Task effort | When |
 |--------|------|
 | `medium` | a clear spec or contract, little to decide, cheap to get wrong; a backlog item with written acceptance criteria (a `task-tickets` slice) |
 | `high` | ordinary work that requires judgment about implementation or review within its scope, or harder or longer work |
 | `xhigh` | unknown-cause debugging, unresolved design or requirements, or a costly mistake |
 
-- For a reserved queue wave, use Codex subject to the usual critical gate and size each exact unit.
-  For other queue work, run `dispatch.py pick <repo>`. Add `--full-scan` for broad selection and
-  `--tree` to select from local `origin/HEAD`. Read stderr and size for the hardest eligible unit.
-  The child owns final selection and unattended limits.
-- Effort is fixed per session (the model scales thinking per turn within it); each phase is a new launch.
-- When a child stalls, gets its change sent back, or turns out wrong, or when a later phase of
-  an escalated task launches, read `references/escalation.md` for the ladder and the relaunch.
+Before reserving a queue wave, size each exact unit and plan with `--reserved-wave`. This requires
+a Codex route under the launch quota rules. If quota blocks a route, report the reason before
+reserving that unit. For other queue work, run `dispatch.py pick <repo>` first. Add `--full-scan`
+for broad selection and `--tree` to select from local `origin/HEAD`. Read stderr and size for the
+hardest eligible unit. The child owns final selection and unattended limits.
+
+For wave planning, run `python3 -I "<dispatch>/scripts/quota.py" --refresh-if-stale`. Use its
+`bias` in [Size a wave](references/launch-handoff.md#size-a-wave). See `references/quota-snapshot.md`
+for refresh warnings, pass files, and a manual refresh after redemption.
+
+```sh
+python3 -I "<dispatch>/scripts/dispatch.py" route --tier mid --task-effort medium
+```
+
+- Route applies the current quota bias and the model's starting effort. Supply `--short-lookup`
+  for a short lookup that edits no files. For top-tier work with expiring passes, choose
+  `--task-effort xhigh` when the work warrants it.
+- Supply `--cli`, `--model` and `--effort` only for dimensions the user explicitly chose.
+  Supply `--approve-critical` only with the user's explicit approval to use a critical CLI.
+- For a top-tier exception under Codex bias, pass `--bias-exception` with the applicable category,
+  optionally followed by `: detail`. The usual categories are `unknown-cause debugging`,
+  `open grill/spec`, `security`, `auth`, `data migration`, `production DB` and `deploy`. With
+  expiring passes, use `production DB` or `deploy`. For a [shared-cache hold](references/codex-readiness.md#before-a-shared-cache-codex-wave),
+  follow that procedure and pass `--cwd` with the target repo path when requesting a Claude fallback.
+- When a child stalls, gets its change sent back, or turns out wrong, read
+  `references/escalation.md`. On later phases pass the latest escalated pair as
+  `--floor FAMILY EFFORT`. Effort stays fixed for each session.
+- Use the returned `launch_args` as separate arguments to Step 4. Codex families resolve at
+  launch (`references/model-effort.md`). Launch checks current quota again and records the
+  snapshot and overrides in `run.json`. Report quota warnings.
 - Before launch, give the CLI, pair and reason in one line. If either state is other than `ok`,
-  include both CLIs' weekly used, elapsed and runway in that line. Mark missing values as
-  unavailable and include 5-hour usage when it raised the state.
+  include both CLIs' weekly used, elapsed and runway. Mark missing values as unavailable and
+  include 5-hour usage when it raised the state.
 
 ## 4. Launch
 

@@ -235,9 +235,9 @@ check whether a verified wave can run before choosing Claude.
 - Wait for the labeled children to finish if the current wave is nearly done.
 - Use a [verified wave](#verified-wave) when the work needs Codex and the required guards can be
   preserved in the isolated home.
-- For a unit that can launch directly in Claude, use the Claude launch command in Step 4 with
-  `--bias-exception 'shared-cache hold'`. Pick the Claude pair for the same task tier from Step 3
-  and pass the first message as the positional `MESSAGE`. Use the current Herdr home address
+- For a unit that can launch directly in Claude, run Step 3's route with the same task tier,
+  `--bias-exception 'shared-cache hold'` and `--cwd "<target repo>"`. Use the returned arguments
+  for Step 4's Claude launch and pass the first message as the positional `MESSAGE`. Use the current Herdr home address
   (`HC_TERMINAL_ID` or `--parent`). Dispatch verifies that a live child with the same cache label
   belongs to another home and that the cross-home check holds Codex startup, then records the
   exception in `run.json`. This also applies when Codex
