@@ -1,42 +1,24 @@
 # Home-configured handoff lines
 
-Create a UTF-8 `repos/handoff.json` in the home repo. Map each repo path prefix to an array of
-nonblank, single-line strings.
-
-```json
-{
-  "~/src/team-projects": ["Use the team review checklist."]
-}
-```
-
-Run `launch` from the home repo. The launch directory's config takes priority and the Git root
-is the fallback for launches from subdirectories. Prefixes may be absolute, start with `~/`, or
-be relative to the directory that owns the `repos/` registry. The resolved child path matches a
-prefix by exact path or descendant.
-`launch` appends all matching lines in file order after the verbatim metadata in the first Claude
-or Codex message. Codex quotes lines that begin with screen markers or hook notices so they
-appear as message text. Use `--dry-run` to preview the first message with Claude or Codex `--task`.
-
-Codex receipts retain the launch-time lines for delayed delivery and first-message retries.
-Verify approvals using the original user request and Git limits carried in the handoff.
+In the home repo, map repo path prefixes to arrays of single-line strings in the UTF-8
+`repos/handoff.json` file, for example `{"~/src/team-projects":["Use the team review checklist."]}`.
+Launch from the home repo. Its config takes priority over the Git root fallback. Relative
+prefixes are relative to the directory owning `repos/`. Use `launch --dry-run` to preview
+the first prompt.
 
 ## Git authority in the handoff
 
-Pass the verbatim originating request in `--request`. For queue and new work, verify that the
-request or a separate grant authorizes the Git actions the task needs. Include a separately
-verified grant verbatim with the grantor and date in `--request` and add `--git-grant-recorded`.
-Use `none`, `no-push` or `pr-only` in `--git-limits` for the authorized effects.
-The child checks the originating request and recorded grant when establishing authority.
+Forward the original user request verbatim. Omit `--git-limits` for queue or new work
+when the user stated no limits. This uses the standing grant through merge after review.
+For narrower authority, use the applicable `--git-limits` value. To forward a separate
+verified grant, include its source and wording in `--request` with `--git-grant-recorded`.
+Use `--no-git-writes` for implementation-only work, and `--git-limits='not specified'` for
+standalone work with no Git authority. See the child cycle's
+[Git authorization](../../task-next/references/git-authorization.md).
 
-When the user stated no Git limits, omit `--git-limits` for queue and new work. The launcher
-records the dispatch default through merge (`DEFAULT_GIT_LIMITS` in `dispatch.py`), and the child
-applies `../../task-next/references/git-authorization.md` → *Dispatch default*. Forward a
-user-stated Git limit in `--git-limits` using the matching value. Preserve narrower Git limits
-and use `--request` for non-Git restrictions. Queue and new launches require a supported limit
-when one is supplied for a grant. For implementation-only work, use
-`--no-git-writes`. The child receives `implementation-only` and stops before commits, pushes
-or PR writes. Any additional restrictions from `--git-limits` apply from worktree preparation
-onward. The child quotes them separately in the Sprint Contract for handoff and resume.
+Forward reviewer restrictions in the original request and use `--no-standing-review-approval`.
+If the user supplied a separate transfer grant, pass it verbatim with
+`--review-transfer-approval`. See [Data-sharing policy](../../task-review-cycle/references/review-sources.md#data-sharing-policy).
 
 ## Size a wave
 
@@ -69,57 +51,46 @@ edit independence, the `both-hot` limit, and per-CLI approval gates.
 
 ## Reserved queue waves
 
-Use this path for independent worktree assignments on the built-in file and GitHub queues.
-Apply the wave size above to the selection before making reservations.
-Refresh the target's origin, then run `dispatch.py pick <repo> --reservable`. It returns one
-`base` and the exact `candidates`, together with parked and claimed refs. Choose complete,
-distinct candidates. Pass the selected objects verbatim on stdin to `dispatch.py reserve-wave
-<repo>` as `{"base":"<base>","units":[<candidate>,<candidate>]}`. If the base, selection, or
-eligibility changed, the entire reservation fails. Refresh the selection before retrying.
+For independent worktree assignments on a built-in queue, refresh the target's origin and run
+`dispatch.py pick <repo> --reservable`. Select complete candidates within the wave size.
+Pass the exact base and selected objects to `dispatch.py reserve-wave <repo>` on stdin:
 
-Keep the returned IDs and launch one idle Codex child per reservation from the target's main
-checkout. On each `launch`, pass the candidate's ref as `--unit`, the original request, and the
-verified Git limits for that unit. Use the reviewed plugin with reserved-intake support in both
-the dispatcher and all children. Run `dispatch.py send-wave <repo>` with a JSON object on stdin:
+```json
+{"base":"<base>","units":[<first candidate>,<second candidate>]}
+```
+
+Launch an idle Codex child per reservation with its ref in `--unit`. Pass the returned IDs
+and launch receipts to `dispatch.py send-wave <repo>` on stdin:
 
 ```json
 {"deliveries":[{"reservation":"<id>","run":"/abs/first/run.json"},{"reservation":"<id>","run":"/abs/second/run.json"}]}
 ```
 
-The command validates and binds the entire set before sending. Each delivery uses its own
-receipt, and later deliveries proceed while earlier children are in intake. The output includes
-each run's delivery outcome and exact first-task prompt. For an unconfirmed send, follow the
-normal checked resend flow using that prompt and receipt. Retry a withheld delivery through
-`send-wave`. For a canceled or undelivered assignment, use
-`dispatch.py release-reservation <repo> <id>`. The release only removes an unconsumed
-reservation. A child's completed claim remains visible through its ordinary worktree claim.
-Use `wait --first` after delivery and keep merges into the base sequential.
+On a changed base or selection, refresh and retry the reservation. Retry a withheld delivery
+through `send-wave`. For an unconfirmed send, use the exact prompt and receipt from its
+delivery outcome and follow [Readiness blockers](codex-readiness.md#readiness-blockers).
+Release a canceled, undelivered assignment with `dispatch.py release-reservation <repo> <id>`.
+Watch with `wait --first`. Reserved children pause before merge.
 
 ## Resync a pushed child PR
 
-Right before collecting the next-in-merge-order PR's pre-merge report, the home session checks
-that the current base is an ancestor of the PR head. If not, it asks that PR's child to resync,
-through *Continue with another phase*. The child
-performs the resync; the home session never commits to or pushes the child's branch. The child
-holds the `commit` and `feature-push` authority through its archived contract. In its feature
-worktree it runs `python3 <dev>/skills/task-next/scripts/cycle_state.py authorize --action commit`
-and `--action feature-push`, then `python3 <dev>/skills/task-review-cycle/scripts/pre_merge_resync.py
---base <BASE_BRANCH>`, with absolute paths (`<dev>` is the installed dev plugin, or the `dev/` directory of the
-linked checkout for Codex). When the base is already merged or merges without conflict, the helper
-commits, reapplies any needed version bump and pushes the feature branch, and the child resumes at
-final verification (`task-review-cycle` → *Dispatch pre-merge report*). On a conflict, a failed
-check, `denied` or `error`, the child does not resolve or push anything: it stops and reports to
-the home session, which escalates to the user to resolve the conflict, preserving queue entries from both
-sides, or to grant that child a scoped resolve-and-push phase. A rebase-only repository skips the resync and reports a behind branch the same way.
+If the current base is not an ancestor of the next PR's head, ask its child to resync in
+its feature worktree with the review cycle's `pre_merge_resync.py --base <branch>` and repeat
+final verification for the new head. Use [Continue with another phase](../SKILL.md#continue-with-another-phase).
+The child owns writes to its feature branch. For a conflict, denial, error or behind
+rebase-only PR, keep the PR open and report the blocker. A conflict resolution needs an
+authorized owner and must preserve queue entries from both sides.
 
 ## Home merges a child PR
 
-The child's archived contract is the merge authority: the home session creates no contract,
-branch or worktree of its own. Before merging, match the live PR's number, base branch and head branch to the exact repository
-and PR the original user grant covers, and apply the review and CI checks in `SKILL.md` → *Push and merge*. Merge one PR at
-a time. A behind branch is resynced by its child per *Resync a pushed child PR*, which keeps the push fast-forward, and squash-merging the PR keeps that sync commit off the base.
-Then, from the child's worktree or clone (the archive lives in its git common dir), run
-`cycle_state.py authorize --branch <child-feature-branch> --action base-merge` per
-`../../task-next/references/git-authorization.md` → *Check before execution*. A denial, such as a
-`pr-only` contract, stands: report it and do not merge. On GitHub, pass the checked SHA to
-`gh pr merge --match-head-commit` and use the merge strategy the user granted.
+Merge separate PRs sequentially in the chosen order. Before each merge:
+
+1. Match the live PR's repository, number, base and head branch to the original grant. Check
+   base ancestry and [resync](#resync-a-pushed-child-pr) if needed.
+2. Require full `collect` to show `result.status: ready`, `result.review.status: passed` and
+   both result and review heads equal to the live PR head. Check required CI on that head.
+   If review is missing or stale, have the child refresh the pre-merge report.
+3. From the child's checkout, use `cycle_state.py authorize --branch <child-feature-branch>
+   --action base-merge`. Its archived contract is the authority. On GitHub, use
+   `gh pr merge --match-head-commit <reviewed SHA>` with the granted strategy. Confirm the
+   merge before retiring the child's archive and cleaning up.
