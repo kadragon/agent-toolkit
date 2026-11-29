@@ -329,19 +329,20 @@ SHARED_CACHE_DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeE
 
 
 def verify_shared_cache_startup(home, cwd, installed, children, parent):
+    pin = None
     try:
         pin = shared_codex.marketplace_pin(home)
-        if not children and (pin is None or not installed):
+        if pin is not None:
+            shared_codex.verify_git_marketplace_pins(home, cwd, pin)
+        if not children:
             return
         if pin is None:
             require_shared_cache_available(children, parent=parent)
         expected = verify_shared_cache_versions(home, installed, pin)
-        if pin is not None and children:
-            if installed != expected:
-                raise ValueError(f"marketplace versions changed ({expected})")
-            shared_codex.verify_git_marketplace_pins(home, cwd, pin)
+        if pin is not None and installed != expected:
+            raise ValueError(f"marketplace versions changed ({expected})")
     except SHARED_CACHE_DATA_ERRORS as error:
-        if children:
+        if children or pin is not None:
             raise SystemExit(f"shared-cache Codex startup withheld: {error}; "
                              "prepare the cache between waves or use a pinned wave") from None
 

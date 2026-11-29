@@ -215,10 +215,11 @@ or `dispatch.py send --run <receipt> -- <address> '<first message>'` for an indi
 Preparation and dispatch startup share a local lock scoped to the Codex home. Shared-cache
 launches carry a Herdr label for that cache. Run preparation after all labeled children finish.
 Children from different Herdr homes can share a pinned cache when the installed kadragon
-plugin versions match the prepared cache and the pinned commit. While a labeled child is live,
-dispatch holds a pinned launch if the target project overrides marketplace settings or a
-Git marketplace checkout does not match its full commit SHA. On an unpinned cache, wait
-for labeled children from other homes to finish or use a [verified wave](#verified-wave).
+plugin versions match the prepared cache and the pinned commit. Before starting a pinned
+shared-cache child, dispatch checks for project marketplace overrides and verifies that each
+Git marketplace checkout matches its full commit SHA. Pin any other Git marketplaces in
+the shared home before using the cache. On an unpinned cache, wait for labeled children
+from other homes to finish or use a [verified wave](#verified-wave).
 Use an explicit Herdr parent when launching from outside a home session on an unpinned cache.
 For a same-home sibling on an unpinned cache, dispatch warns to run `prepare-codex`
 and compares the installed versions with a fresh fetch of the remote head. A failed check or a

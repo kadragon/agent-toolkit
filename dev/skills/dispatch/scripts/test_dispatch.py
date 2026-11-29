@@ -1768,12 +1768,15 @@ class DispatchReceiptTests(DispatchTestCase):
         pin = "d" * 40
         source = "https://example.invalid/kadragon.git"
         for case, live_parent, error in (
+            ("first child", None, None),
+            ("project override", None, "cannot verify project marketplace overrides"),
             ("foreign child", "t6", None),
             ("same-home child", "t8", None),
             ("project override", "t6", "cannot verify project marketplace overrides"),
             ("project override", "t8", "cannot verify project marketplace overrides"),
             ("stale checkout", "t6", "installed checkout.*does not match"),
             ("floating third-party", "t6", "third-party.*not pinned"),
+            ("floating third-party", "t8", "third-party.*not pinned"),
             ("plugin missing from catalog", "t6", "marketplace versions changed"),
         ):
             with self.subTest(case=case, live_parent=live_parent), tempfile.TemporaryDirectory() as directory:
@@ -1799,13 +1802,15 @@ class DispatchReceiptTests(DispatchTestCase):
                     )
                 write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
                 label = shared_codex.cache_label(home)
-                live = {"address": "t7", "state": "live", "parent": live_parent,
-                        "labels": {shared_codex.LABEL: label.split("=", 1)[1]}}
+                children = [] if live_parent is None else [
+                    {"address": "t7", "state": "live", "parent": live_parent,
+                     "labels": {shared_codex.LABEL: label.split("=", 1)[1]}},
+                ]
                 expected = {"guard": versions["guard"]} if case == "plugin missing from catalog" else versions
                 with (
                     patch.dict(os.environ, {"CODEX_HOME": str(home)}),
                     patch("dispatch.hc_json", side_effect=[
-                        {"terminals": [owner, live]}, owner, {"terminals": [live]}, child,
+                        {"terminals": [owner, *children]}, owner, {"terminals": children}, child,
                     ]) as hc,
                     patch("dispatch.installed_plugin_versions", return_value=versions),
                     patch("shared_codex.ensure_commit") as ensure,
@@ -1824,8 +1829,12 @@ class DispatchReceiptTests(DispatchTestCase):
                 starts = [entry.args[0] for entry in run.call_args_list if entry.args[0][:2] == ["hc", "run"]]
                 self.assertEqual(len(starts), 0 if error else 1)
                 if not error:
-                    ensure.assert_called_once_with(home, pin)
-                    remote.assert_called_once_with(home, versions, pin)
+                    if children:
+                        ensure.assert_called_once_with(home, pin)
+                        remote.assert_called_once_with(home, versions, pin)
+                    else:
+                        ensure.assert_not_called()
+                        remote.assert_not_called()
                     self.assertEqual(json.loads(stdout.getvalue())["address"], "t9")
                     self.assertEqual(
                         [entry for entry in hc.call_args_list if entry.args[:2] == ("ls", "--label")],
