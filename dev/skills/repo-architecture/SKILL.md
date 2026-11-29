@@ -158,8 +158,9 @@ term for what gets deepened (a removal names the module removed instead). A cand
 that cleared a re-file bar is filed like any other, with the rejected ref and what changed in the
 body — but on GitHub `create` matches closed issues by key, so give it a key that cannot resolve
 to the rejected issue (the candidate key plus `:refile:<rejected ref>`, which also keeps a retry
-on the same issue). Report the filing only when the returned issue is open (`show`); otherwise
-say it was not filed. On `edit_file`, drop the matching Rejected entry in the same edit. Report the issue ref.
+on the same issue). Report created refs and pending keys as the contract requires; a returned issue that is closed
+was not filed, so say so. On `edit_file`, copy the rejected reason and bar into the new item and
+drop the matching Rejected entry in the same edit. Report the issue ref.
 
 On `edit_file`, append the accepted candidate to `backlog.md` as a normal item — scope, the acceptance
 criterion in one line, the behavior to preserve with its first verification, and the vocabulary
