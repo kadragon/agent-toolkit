@@ -12,8 +12,11 @@ from codex_app_server import request
 from pinned_wave import CATALOG, MANIFEST, TIMEOUT, catalog_plugins, command
 
 LABEL = "dispatch_shared_codex"
+SNAPSHOT_LABEL = "dispatch_shared_codex_snapshot"
 MARKET = "kadragon"
 PENDING = {"modified", "untrusted"}
+MARKETPLACE_CATALOGS = (CATALOG, ".agents/plugins/api_marketplace.json",
+                        ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json")
 
 
 def guard_enabled(home, cwd):
@@ -77,15 +80,16 @@ def marketplace_pin(home):
 
 
 def verify_git_marketplace_pins(home, cwd, pin):
-    home_config = home / "config.toml"
+    home_config = (home / "config.toml").resolve()
     marketplaces = configured_marketplaces(home_config)
-    project_configs = [cwd / "config.toml", *(path / ".codex/config.toml" for path in (cwd, *cwd.parents))]
-    for path in project_configs:
-        if path.resolve() != home_config.resolve() and configured_marketplaces(path):
+    for directory in (cwd, *cwd.parents):
+        path = directory / ".codex/config.toml"
+        if path.resolve() != home_config and configured_marketplaces(path):
             raise ValueError(f"cannot verify project marketplace overrides in {path}")
     if marketplaces.get(MARKET, {}).get("ref") != pin or marketplaces[MARKET].get("source_type") != "git":
         raise ValueError(f"cannot verify the configured {MARKET} Git marketplace pin")
 
+    snapshots = {}
     for name, marketplace in marketplaces.items():
         if marketplace.get("source_type") != "git":
             continue
@@ -98,8 +102,16 @@ def verify_git_marketplace_pins(home, cwd, pin):
         snapshot = json.loads((root / ".codex-marketplace-install.json").read_text(encoding="utf-8"))
         expected = {"source_type": "git", "source": marketplace["source"], "ref_name": commit,
                     "sparse_paths": marketplace.get("sparse_paths", []), "revision": commit}
-        if snapshot != expected or json.loads((root / CATALOG).read_text(encoding="utf-8"))["name"] != name:
+        catalog = next((root / path for path in MARKETPLACE_CATALOGS if (root / path).is_file()), None)
+        if snapshot != expected or catalog is None or json.loads(catalog.read_text(encoding="utf-8"))["name"] != name:
             raise ValueError(f"installed checkout for Git marketplace {name!r} does not match its pin")
+        snapshots[name] = expected
+    return snapshots
+
+
+def cache_snapshot_label(snapshots, versions):
+    data = json.dumps({"marketplaces": snapshots, "versions": versions}, sort_keys=True)
+    return f"{SNAPSHOT_LABEL}={hashlib.sha256(data.encode()).hexdigest()}"
 
 
 MARKET_HEADER = re.compile(r"""\s*\[\s*marketplaces\s*\.\s*(?:kadragon|"kadragon"|'kadragon')\s*\]\s*(?:#.*)?""")

@@ -218,14 +218,18 @@ Siblings from different Herdr homes can share the cache when the installed kadra
 match both the prepared snapshot and the versions at its pinned commit. Each Git marketplace in
 the shared home must point to a full commit SHA and have a matching installed checkout. A project
 marketplace override holds cross-home startup because dispatch cannot verify the effective checkout.
+Dispatch labels each child with its verified startup snapshot before releasing the cache lock.
+Every live child using that cache must carry the same snapshot label before a different home
+can launch. Let older children or children with an unverified startup finish before sharing the
+cache across homes.
 Use an explicit Herdr parent when launching from outside a home session.
 For a same-home sibling on an unpinned cache, dispatch warns to run `prepare-codex`
 and compares the installed versions with a fresh fetch of the remote head. A failed check or a
 version mismatch holds startup. Standalone Codex startup and dispatch versions predating the label
 can still refresh an unpinned cache.
 
-When a live wave holds a cross-home launch because the cache is unpinned or version verification
-fails, choose one of these paths. When quota bias favors Codex and `prefer_expiring_passes` is set,
+When a live wave holds a cross-home launch because snapshot verification fails, choose one of
+these paths. When quota bias favors Codex and `prefer_expiring_passes` is set,
 check whether a verified wave can run before choosing Claude.
 
 - Wait for the labeled children to finish if the current wave is nearly done.
