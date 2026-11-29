@@ -2,14 +2,15 @@
 name: task-groom
 version: 1.0.0
 description: >-
-  Groom an issue queue periodically. Propose taxonomy migration, parked decisions,
-  stale closures, and expired deferrals. Scheduled runs produce a report.
+  Run weekly grooming for GitHub issues and other issue queues. Audit triage labels,
+  recommend parked decisions, and propose closing stale tickets or clearing expired deferrals.
 ---
 
 # Groom the issue queue
 
 Run once per invocation. For regular grooming, invoke manually or point an existing loop or
-schedule at `$task-groom --report-only`. A scheduled, looped, unattended, or `--report-only`
+schedule at the platform's task-groom invocation with `--report-only`.
+A scheduled, looped, unattended, or `--report-only`
 run ends after the report. Treat uncertain attendance as report-only. An attended run also
 reports first. Only a human response to that report can authorize the listed changes.
 
@@ -37,8 +38,9 @@ Give every proposal an issue ref, its proposed outcome, and the evidence behind 
 1. **Normalize.** Propose a single `[FEAT]`, `[FIX]`, `[DEBT]`, `[TEST]`, `[DOC]`, or
    `[HARNESS]` prefix based on the issue's content. Correct casing and legacy prefixes, and
    preserve the substantive title. Default missing priority to `p2` and keep the most urgent
-   priority when several are present. Replace `review-followup` with `review`. Keep unrelated
-   repository labels and preserve legacy metadata such as `harness` and `pre-existing`.
+   priority when several are present. Replace `review-followup` with `review`. When both
+   parking labels exist, include any proposed removal explicitly. Keep unrelated repository
+   labels and preserve legacy metadata such as `harness` and `pre-existing`.
 2. **Decide.** List every `needs-decision` entry, its question from the issue, and a recommended
    answer grounded in available evidence. Propose a priority, unparking, rejection, or a
    new deferral with a concrete reason. Surface missing evidence as part of the decision.
