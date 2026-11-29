@@ -2072,16 +2072,31 @@ def _queue_filed(issue: dict) -> bool:
     return bool(_KEY_RE.fullmatch(last_line) or _ALERT_MARKER_RE.fullmatch(last_line))
 
 
-def _patch_queue_issue(runner, owner: str, name: str, issue: dict, fields: dict, labels: set[str]) -> None:
+def _patch_queue_issue(req: dict, runner, owner: str, name: str, issue: dict, fields: dict, labels: set[str]) -> None:
     current = set(_labels(issue))
     arrays = None
+    wanted = {label.casefold() for label in labels}
     if labels != current:
-        ensure_labels(runner, owner, name, labels - current)
+        if added := labels - current:
+            ensure_labels(runner, owner, name, added)
+            _, _, fresh = _queue_issue(req, runner)
+            if set(_labels(fresh)) != current or fresh["body"] != issue["body"] or fresh["title"] != issue["title"]:
+                raise QueueError(f"#{issue['number']} changed while preparing labels; refresh the report")
         arrays = {"labels": sorted(labels)}
     if fields or arrays:
         result = _rest(runner, "PATCH", f"repos/{owner}/{name}/issues/{issue['number']}", fields, arrays)
-        if arrays and {label["name"] for label in result.get("labels", [])} != labels:
+        if arrays and {label["name"].casefold() for label in result.get("labels", [])} != wanted:
             raise QueueError(f"#{issue['number']}: GitHub did not apply the requested labels; refresh the issue")
+
+
+def _edit_labels(req: dict, field: str, allowed: set[str]) -> set[str]:
+    values = req.get(field, [])
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        raise QueueError(f"{field} must be a list of triage labels")
+    labels = {value.casefold() for value in values}
+    if labels - allowed:
+        raise QueueError(f"{field} contains a label outside the grooming taxonomy")
+    return labels
 
 
 def github_edit(req: dict, runner=gh_runner) -> dict:
@@ -2091,25 +2106,21 @@ def github_edit(req: dict, runner=gh_runner) -> dict:
         if len(title) > 256 or not title[_TAG_RE.match(title).end():].strip():
             raise QueueError("title needs a summary and must fit within 256 characters")
         fields["title"] = title
-    labels = None
-    if "labels" in req:
-        items = req["labels"]
-        if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
-            raise QueueError("edit labels must be a list of triage labels")
-        labels = {label.casefold() for label in items}
-        if labels - GROOM_LABELS or len(labels & PRIORITIES.keys()) > 1 or len(labels & set(PARKING_LABELS)) > 1:
-            raise QueueError("edit labels must use the taxonomy with at most one priority and one parking reason")
-    if not fields and labels is None:
-        raise QueueError("edit needs title or labels")
+    add = _edit_labels(req, "add_labels", GROOM_LABELS)
+    remove = _edit_labels(req, "remove_labels", GROOM_LABELS | {REVIEW_ALIAS})
+    if add & remove:
+        raise QueueError("edit cannot add and remove the same label")
+    if not fields and not add and not remove:
+        raise QueueError("edit needs title, add_labels or remove_labels")
     owner, name, issue = _queue_issue(req, runner)
-    current = set(_labels(issue))
+    current = {label.casefold(): label for label in _labels(issue)}
+    desired = (current.keys() - remove) | add
+    for axis in (PRIORITIES.keys(), set(PARKING_LABELS)):
+        if len(desired & axis) > 1 and desired & axis != current.keys() & axis:
+            raise QueueError("edit must leave at most one priority and one parking reason on each changed axis")
     if fields.get("title") == issue["title"]:
         fields.clear()
-    if labels is None:
-        labels = current
-    else:
-        labels |= {label for label in current if label.casefold() not in GROOM_LABELS | {REVIEW_ALIAS}}
-    _patch_queue_issue(runner, owner, name, issue, fields, labels)
+    _patch_queue_issue(req, runner, owner, name, issue, fields, {current.get(label, label) for label in desired})
     return {"ref": f"#{issue['number']}"}
 
 
@@ -2119,11 +2130,11 @@ def github_reject(req: dict, runner=gh_runner) -> dict:
     body = f"{_REJECT_MARKER}\n**Rejected — do not re-file.**\nReason: {reason}\n"
     if bar:
         body += f"Re-file only with: {bar}\n"
-    comments = []
+    latest = ("", "")
     if "expected_updated_at" in req:
         details = _issue_details(runner, REJECTION_COMMENTS_QUERY, [issue["id"]])
-        comments = details[issue["id"]]["comments"]["nodes"]
-    if not any(c.get("body") == body and c.get("authorAssociation") in TRUSTED_AUTHORS for c in comments):
+        latest = _parse_rejection(details[issue["id"]]["comments"]["nodes"])
+    if latest != (reason, bar):
         _rest(runner, "POST", f"repos/{owner}/{name}/issues/{issue['number']}/comments", {"body": body})
     _rest(runner, "PATCH", f"repos/{owner}/{name}/issues/{issue['number']}",
           {"state": "closed", "state_reason": "not_planned"})
@@ -2139,11 +2150,20 @@ def github_defer(req: dict, runner=gh_runner) -> dict:
         body, _ = _migration_body_and_deferral(body)
     else:
         body = _DEFERRED_LINE_RE.sub("", body).rstrip()
-    body = (body + "\n\n" if body else "") + f"Deferred: {reason}\n"
+    deferred = f"Deferred: {reason}"
+    marker = body.rsplit("\n", 1)[-1]
     if "expected_updated_at" in req:
-        labels = {label for label in _labels(issue) if label.casefold() not in PARKING_LABELS} | {"deferred"}
-        _patch_queue_issue(runner, owner, name, issue, {"body": body}, labels)
+        # Alert deduplication uses the last line as its filing key.
+        if _ALERT_MARKER_RE.fullmatch(marker):
+            body = _issue_body(f"{body[:-len(marker)].rstrip()}\n\n{deferred}".strip(), marker)
+        else:
+            body = f"{body}\n\n{deferred}\n"
+        labels = {label for label in _labels(issue) if label.casefold() != "needs-decision"}
+        if "deferred" not in {label.casefold() for label in labels}:
+            labels.add("deferred")
+        _patch_queue_issue(req, runner, owner, name, issue, {"body": body}, labels)
         return {"ref": f"#{issue['number']}"}
+    body = (body + "\n\n" if body else "") + deferred + "\n"
     ensure_labels(runner, owner, name, ["deferred"])
     _rest(runner, "PATCH", f"repos/{owner}/{name}/issues/{issue['number']}", {"body": body})
     _rest(runner, "POST", f"repos/{owner}/{name}/issues/{issue['number']}/labels", arrays={"labels": ["deferred"]})
@@ -2171,7 +2191,7 @@ def github_op(op: str, req: dict, runner=gh_runner) -> tuple[int, dict | None]:
             raise QueueError("GitHub did not confirm public or private repository visibility")
         return EXIT_OK, {
             "backend": "github", "contract": CONTRACT, "visibility": visibility,
-            "ops": list(GITHUB_OPS), "close_ref_template": "Closes {ref}",
+            "ops": list(GITHUB_OPS), "close_ref_template": "Closes {ref}", "grooming_writes": True,
         }
     if op == "list":
         return EXIT_OK, github_list(req, runner)
@@ -2229,7 +2249,8 @@ def handle(op: str, req: object, env: dict[str, str] | None = None, runner=gh_ru
         raise QueueError(f"request repo must be an existing absolute path, got {repo!r}")
     if op in WAVE_OPS:
         return EXIT_OK, _wave_op(op, req, env, runner)
-    if op == "edit" or (op in ("reject", "defer") and "expected_updated_at" in req):
+    grooming_write = op == "edit" or (op in ("reject", "defer") and "expected_updated_at" in req)
+    if grooming_write:
         if req.get("queue_limits", "none") != "none":
             raise QueueError("queue writes are disabled for this run")
         if not isinstance(req.get("expected_updated_at"), str) or not req["expected_updated_at"].strip():
@@ -2279,7 +2300,17 @@ def handle(op: str, req: object, env: dict[str, str] | None = None, runner=gh_ru
                 "active. To recover confirmed file work, run reconcile-harness.py with AGENT_QUEUE_BACKEND=backlog"
             )
         return code, data
-    return _run_adapter(backend["command"], op, req)
+    command = backend["command"]
+    if grooming_write:
+        code, metadata = _run_adapter(command, "describe", {
+            "contract": CONTRACT, "repo": repo, "verify_visibility": False,
+        })
+        if code != EXIT_OK:
+            return code, None
+        if metadata.get("grooming_writes") is not True or op not in metadata.get("ops", []):
+            sys.stderr.write(f"queue_backend: the adapter does not support guarded grooming {op!r}\n")
+            return EXIT_UNSUPPORTED, None
+    return _run_adapter(command, op, req)
 
 
 def main(argv: list[str]) -> int:
@@ -2653,6 +2684,12 @@ def run_tests() -> int:
             _assert(code == 0 and data["candidates"][0]["ref"] == "#1", "adapter list passes through")
             code, data, _ = cli("defer", dict(forge_req, ref="#1", reason="r"), base_env)
             _assert(code == 2 and data is None, "adapter exit 2 passes through")
+            code, data, _ = cli("reject", dict(forge_req, ref="#1", reason="r"), base_env)
+            _assert(code == 0 and data == {"ref": "#1"}, "adapter can still support ordinary reject")
+            code, data, err = cli("reject", dict(forge_req, ref="#1", reason="r",
+                                               expected_updated_at="2026-08-01T00:00:00Z"), base_env)
+            _assert(code == 2 and data is None and "guarded grooming" in err,
+                    "adapter reject must advertise guarded grooming before the op is forwarded")
             code, _, err = cli("show", forge_req, base_env)
             _assert(code == 1 and "boom" in err, "adapter error → exit 1, stderr forwarded")
             registry = registry_path(base_env)
@@ -3076,7 +3113,8 @@ def run_github_tests(tmp: str, git, write) -> None:
 
     code, data = handle("describe", dict(req), {ENV_VAR: "github"}, _fake_gh(pages, private=True))
     _assert(code == 0 and data == {"backend": "github", "contract": 1, "visibility": "private",
-                                   "ops": list(GITHUB_OPS), "close_ref_template": "Closes {ref}"},
+                                   "ops": list(GITHUB_OPS), "close_ref_template": "Closes {ref}",
+                                   "grooming_writes": True},
             "describe: private repo, every op, closing template")
     code, data = handle("describe", dict(req), {}, _fake_gh(pages))
     _assert(code == 0 and data["visibility"] == "public", "resolver picks github for a github.com origin without backlog items")
@@ -3785,14 +3823,15 @@ def run_github_write_tests(tmp: str, git) -> None:
     outsider = gh.add("Outsider", marked, assoc="NONE")
     closed = gh.add("Closed", marked, state="CLOSED")
     dated = dict(req, ref=f"#{target}", expected_updated_at="2026-08-01T00:00:00Z")
-    edit = dict(dated, title="[doc] Normalize", labels=["p2", "review", "needs-decision"])
+    edit = dict(dated, title="[doc] Normalize", add_labels=["p2", "review"], remove_labels=["p3", REVIEW_ALIAS])
     for op, request, message in (
         ("edit", dict(edit, expected_updated_at="2026-08-02T00:00:00Z"), "changed since"),
         ("edit", dict(edit, expected_updated_at=None), "requires expected_updated_at"),
         ("edit", dict(edit, ref=f"#{outsider}"), "not a trusted"),
         ("edit", dict(edit, ref=f"#{manual}"), "not an open queue-filed"),
         ("edit", dict(edit, ref=f"#{closed}"), "not an open queue-filed"),
-        ("edit", dict(edit, labels=["p1", "p3"]), "use the taxonomy"),
+        ("edit", dict(edit, add_labels=["p0", "p1"]), "at most one priority"),
+        ("edit", dict(edit, remove_labels=[QUEUE_LABEL]), "outside the grooming taxonomy"),
         ("edit", dict(edit, queue_limits=NO_QUEUE_WRITE), "queue writes are disabled"),
         ("reject", dict(dated, ref=f"#{manual}", reason="stale"), "not an open queue-filed"),
         ("defer", dict(dated, ref=f"#{manual}", reason="waiting"), "not an open queue-filed"),
@@ -3816,12 +3855,42 @@ def run_github_write_tests(tmp: str, git) -> None:
     _assert(issue["labels"] == {QUEUE_LABEL, "custom", "p2", "review", "deferred"}
             and issue["body"] == marked + "\n\nDeferred: wait for v2\n",
             "an approved decision can replace needs-decision with deferred and keep its reason")
-    handle("edit", dict(dated, labels=["p2", "review"]), {ENV_VAR: "github"}, gh)
+    handle("edit", dict(dated, remove_labels=["deferred"]), {ENV_VAR: "github"}, gh)
     _assert(issue["labels"] == {QUEUE_LABEL, "custom", "p2", "review"},
             "approved unparking removes the parking label and preserves repo labels")
     handle("reject", dict(dated, reason="no demand", refile_bar="a user report"), {ENV_VAR: "github"}, gh)
     _assert(issue["stateReason"] == "NOT_PLANNED" and "Re-file only with: a user report" in issue["comments"][0]["body"],
             "an approved rejection records the reason and re-file bar and closes as not planned")
+
+    legacy = gh.add("[DOCS] Legacy", marked, labels=(QUEUE_LABEL, "P2", REVIEW_ALIAS, "deferred"))
+    legacy_req = dict(dated, ref=f"#{legacy}", add_labels=["p2"], remove_labels=["deferred"])
+    handle("edit", legacy_req, {ENV_VAR: "github"}, gh)
+    _assert(gh.issues[legacy]["labels"] == {QUEUE_LABEL, "P2", REVIEW_ALIAS},
+            "unparking preserves an unapproved legacy alias and existing label casing")
+
+    def concurrent_label(args):
+        result = gh(args)
+        if "repos/owner/repo/labels/p1" in args:
+            gh.issues[legacy]["labels"].add("customer-reported")
+        return result
+
+    try:
+        handle("edit", dict(legacy_req, add_labels=["p1"], remove_labels=["p2"]), {ENV_VAR: "github"}, concurrent_label)
+    except QueueError as exc:
+        _assert("changed while preparing labels" in str(exc)
+                and gh.issues[legacy]["labels"] == {QUEUE_LABEL, "P2", REVIEW_ALIAS, "customer-reported"},
+                "label bootstrap detects an intervening issue update before replacing its labels")
+    else:
+        raise AssertionError("grooming edit overwrote a concurrently added label")
+
+    gh = _FakeGitHub(labels=(QUEUE_LABEL, "security", "needs-decision"), private=True)
+    marker = "<!-- gh-alert: dependabot/7 -->"
+    flagged = gh.add("[FIX] Review alert", marker, labels=tuple(gh.labels))
+    handle("defer", dict(dated, ref=f"#{flagged}", reason="wait for upstream"), {ENV_VAR: "github"}, gh)
+    _assert(gh.issues[flagged]["body"] == f"Deferred: wait for upstream\n\n{marker}"
+            and "gh-alert/dependabot/7" in key_index(gh, "owner", "repo", [{
+                "key": "gh-alert/dependabot/7", "parent_key": None, "blocked_by": [],
+            }]), "grooming deferral preserves the alert filing key used for deduplication")
     _assert(status() == "", "no write op leaves a working-tree change")
 
 
@@ -3831,7 +3900,9 @@ req = json.load(sys.stdin)
 assert req["contract"] == 1
 if op == "describe":
     print(json.dumps({"backend": "fixture-adapter", "contract": 1, "visibility": "private",
-                      "ops": ["describe", "list"], "close_ref_template": "Closes {ref}"}))
+                      "ops": ["describe", "list", "reject"], "close_ref_template": "Closes {ref}"}))
+elif op == "reject":
+    print(json.dumps({"ref": req["ref"]}))
 elif op == "list":
     print(json.dumps({"candidates": [{"id": "1", "ref": "#1", "title": "t", "tag": "", "labels": [],
                       "items": [], "url": "", "counts": {"open": 1, "deferred": 0, "blocked": 0}}],

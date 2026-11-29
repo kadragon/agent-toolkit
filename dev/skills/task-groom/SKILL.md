@@ -28,8 +28,7 @@ For a file queue, report that this workflow requires an issue queue. For an issu
 without grooming inventory, use the full `list` and parked view for a partial report and name
 the missing coverage or metadata. The Forgejo adapter cannot remove labels. Report retitling,
 label replacements, and unparking as manual actions where the adapter lacks support. Apply
-an adapter operation only if it advertises the operation and supports the grooming write
-checks in the queue contract.
+an adapter operation only if `describe` advertises both the operation and `grooming_writes`.
 
 ## Report proposals
 
@@ -37,8 +36,9 @@ Give every proposal an issue ref, its proposed outcome, and the evidence behind 
 
 1. **Normalize.** Propose a single `[FEAT]`, `[FIX]`, `[DEBT]`, `[TEST]`, `[DOC]`, or
    `[HARNESS]` prefix based on the issue's content. Correct casing and legacy prefixes, and
-   preserve the substantive title. Default missing priority to `p2` and keep the most urgent
-   priority when several are present. Replace `review-followup` with `review`. When both
+   preserve the substantive title. Compare label names case-insensitively. Default missing
+   priority to `p2` and keep the most urgent priority when several are present. Replace
+   `review-followup` with `review`. When both
    parking labels exist, include any proposed removal explicitly. Keep unrelated repository
    labels and preserve legacy metadata such as `harness` and `pre-existing`.
 2. **Decide.** List every `needs-decision` entry, its question from the issue, and a recommended
@@ -62,11 +62,10 @@ For an attended run, ask for decisions one at a time with the recommendation and
 Ask which other proposals the user approves. Keep explicit approvals tied to the named issue
 and outcome. A skipped decision or an absent response leaves the issue as reported.
 
-Use `edit` for an approved title or replacement set of triage labels. Omit fields outside
-the approval. Reprioritizing replaces the old priority and retains parking unless the user
-approved clearing it. Unparking removes the specified parking label and preserves the other
-triage labels. Use `defer` for an approved deferral and `reject` for an approved closure as
-not planned. Send the approved reason and, for rejection, the approved re-file bar.
+Use `edit` with the approved `title`, `add_labels` and `remove_labels`. Reprioritizing adds
+the new priority and removes the old one. Unparking removes the approved parking label.
+Use `defer` for an approved deferral and `reject` for an approved closure as not planned.
+Send the approved reason and, for rejection, the approved re-file bar.
 
 Pass `expected_updated_at` from the reported entry with each write. Use the standing
 queue-write grant within any user-specified limits. With `no-queue-write`, finish after
