@@ -83,7 +83,8 @@ Apply the **deletion test** to anything that looks shallow, and keep its three o
 module earning its keep** whose knowledge would spread across callers, or a **consolidation**
 behind a smaller interface that truly localizes complexity. A consolidation is a deepening
 candidate; a pass-through with evidence that it plays no role (see below) may be offered as a
-removal candidate. An earns-its-keep module is not a candidate.
+removal candidate. An earns-its-keep module is left alone, except for a part of its interface
+that leaks knowledge to callers, which may be offered as a smaller move.
 
 **Protect intentionally thin modules.** A public API, compatibility shim, or composition-root
 adapter is thin on purpose: callers outside this repo depend on it, or it is the one place
@@ -155,8 +156,10 @@ under the standing grant, with a stable key for the candidate, the agreed scope 
 criterion, the observable behavior to preserve with its first verification, and the vocabulary
 term for what gets deepened (a removal names the module removed instead). A candidate
 that cleared a re-file bar is filed like any other, with the rejected ref and what changed in the
-body; if `create` reports a reused issue, say so instead of claiming a new filing, and on
-`edit_file` drop the matching Rejected entry in the same edit. Report the issue ref.
+body — but on GitHub `create` matches closed issues by key, so give it a key that cannot resolve
+to the rejected issue (the candidate key plus `:refile:<rejected ref>`, which also keeps a retry
+on the same issue). Report the filing only when the returned issue is open (`show`); otherwise
+say it was not filed. On `edit_file`, drop the matching Rejected entry in the same edit. Report the issue ref.
 
 On `edit_file`, append the accepted candidate to `backlog.md` as a normal item — scope, the acceptance
 criterion in one line, the behavior to preserve with its first verification, and the vocabulary
