@@ -1,5 +1,3 @@
-"""Apply dispatch routing policy to a human- or model-supplied classification."""
-
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 TIERS = ("low", "mid", "top", "writing")
 MODELS = {

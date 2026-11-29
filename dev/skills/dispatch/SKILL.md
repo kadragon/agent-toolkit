@@ -68,7 +68,7 @@ finish it and escalate on evidence. A subagent's spawner uses these tiers for it
 | `low` | Factual lookups and clear, repeatable or mechanical edits with nothing to decide |
 | `mid` | Ordinary features, fixes or reviews with settled scope |
 | `top` | Open-ended design or review, uncertain diagnosis or substantial domain judgment |
-| `writing` | Prose, docs, UI or image review with settled scope |
+| `writing` | Prose, docs, UI or image review with settled scope. Use a coding tier for coding and code review. |
 
 | Task effort | When |
 |--------|------|
@@ -76,10 +76,11 @@ finish it and escalate on evidence. A subagent's spawner uses these tiers for it
 | `high` | ordinary work that requires judgment about implementation or review within its scope, or harder or longer work |
 | `xhigh` | unknown-cause debugging, unresolved design or requirements, or a costly mistake |
 
-For a reserved queue wave, size each exact unit and add `--reserved-wave` to the route. For other
-queue work, run `dispatch.py pick <repo>` first. Add `--full-scan` for broad selection and `--tree`
-to select from local `origin/HEAD`. Read stderr and size for the hardest eligible unit. The child
-owns final selection and unattended limits.
+Before reserving a queue wave, size each exact unit and plan with `--reserved-wave`. This requires
+a Codex route under the launch quota rules. If quota blocks a route, report the reason before
+reserving that unit. For other queue work, run `dispatch.py pick <repo>` first. Add `--full-scan`
+for broad selection and `--tree` to select from local `origin/HEAD`. Read stderr and size for the
+hardest eligible unit. The child owns final selection and unattended limits.
 
 For wave planning, run `python3 -I "<dispatch>/scripts/quota.py" --refresh-if-stale`. Use its
 `bias` in [Size a wave](references/launch-handoff.md#size-a-wave). See `references/quota-snapshot.md`
@@ -98,10 +99,10 @@ python3 -I "<dispatch>/scripts/dispatch.py" route --tier mid --task-effort mediu
   optionally followed by `: detail`. The usual categories are `unknown-cause debugging`,
   `open grill/spec`, `security`, `auth`, `data migration`, `production DB` and `deploy`. With
   expiring passes, use `production DB` or `deploy`. For a [shared-cache hold](references/codex-readiness.md#before-a-shared-cache-codex-wave),
-  follow that procedure before requesting a Claude fallback.
+  follow that procedure and pass `--cwd` with the target repo path when requesting a Claude fallback.
 - When a child stalls, gets its change sent back, or turns out wrong, read
   `references/escalation.md`. On later phases pass the latest escalated pair as
-  `--floor MODEL EFFORT`. Effort stays fixed for each session.
+  `--floor FAMILY EFFORT`. Effort stays fixed for each session.
 - Use the returned `launch_args` as separate arguments to Step 4. Codex families resolve at
   launch (`references/model-effort.md`). Launch checks current quota again and records the
   snapshot and overrides in `run.json`. Report quota warnings.

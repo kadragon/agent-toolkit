@@ -53,6 +53,7 @@ from dispatch import (
     resumes_pre_merge_stop,
     send,
     send_wave,
+    shared_cache_launch_label,
     terminal_name,
     timing,
     transcript_echoed,
@@ -693,6 +694,31 @@ class DispatchReceiptTests(DispatchTestCase):
                 audit = json.loads(receipt.read_text(encoding="utf-8"))
                 self.assertEqual(audit["bias_exception"], "shared-cache hold")
                 self.assertNotIn("user_pin_reason", audit)
+
+    def test_route_shared_cache_hold_checks_the_launch_directory(self):
+        self.quota.return_value = {**QUOTA_OK, "bias": "codex", "effective_bias": "codex",
+                                   "prefer_expiring_passes": True}
+        foreign = {"address": "t9", "state": "live", "parent": "t8"}
+        args = ["route", "--tier", "mid", "--parent", "t6", "--bias-exception", "shared-cache hold"]
+        with (
+            patch("dispatch.hc_json", return_value={"terminals": [foreign]}) as hc,
+            patch("dispatch.shared_cache_launch_label", wraps=shared_cache_launch_label) as verify,
+        ):
+            with self.assertRaisesRegex(SystemExit, "shared-cache hold requires --cwd"):
+                main(args)
+            hc.assert_not_called()
+            with (
+                tempfile.TemporaryDirectory(prefix="route target ") as directory,
+                TextIOWrapper(BytesIO(), encoding="utf-8") as out,
+                redirect_stdout(out),
+            ):
+                main([*args, "--cwd", directory])
+                out.flush()
+                self.assertEqual(json.loads(out.buffer.getvalue())["launch_args"], [
+                    "--cli", "claude", "--model", "sonnet", "--effort", "medium",
+                    "--bias-exception", "shared-cache hold", "--parent", "t6", "--cwd", directory,
+                ])
+                self.assertEqual(verify.call_args.args[1], Path(directory).resolve())
 
     def test_shared_cache_exception_requires_a_live_foreign_home_child(self):
         self.quota.return_value = {**QUOTA_OK, "bias": "codex", "effective_bias": "codex"}
@@ -5384,6 +5410,10 @@ class LaunchQuotaTests(unittest.TestCase):
             with self.subTest(usage=usage, tier=tier, options=options):
                 self.write_usage(*usage)
                 self.assert_route(tier, cli, model, effort, *options)
+        self.write_usage(10, 80)
+        denied = self.plan("mid", "--reserved-wave")
+        self.assertEqual(denied.returncode, 1)
+        self.assertIn("quota bias claude refuses codex sol/medium", denied.stderr)
 
     def test_route_carries_escalation_floor_to_later_phases(self):
         self.write_usage(10, 80)

@@ -1147,6 +1147,8 @@ def route(args):
     bias = snapshot["effective_bias"] if snapshot else "none"
     reason = args.bias_exception
     category = (reason or "").partition(":")[0].strip().casefold()
+    if category == SHARED_CACHE_HOLD and not args.cwd:
+        raise SystemExit("shared-cache hold requires --cwd for the target repository")
     args.user_pinned = any((args.cli, args.model, args.effort))
     args.cli, model, args.effort = routing.select(args, bias, category, SHARED_CACHE_HOLD)
     parent = args.parent or os.environ.get("HC_TERMINAL_ID") or None
@@ -1160,6 +1162,8 @@ def route(args):
         launch_args.append("--approve-critical")
     if args.parent:
         launch_args.extend(["--parent", args.parent])
+    if args.cwd:
+        launch_args.extend(["--cwd", args.cwd])
     print(json.dumps({"cli": args.cli, "model": model, "effort": args.effort, "launch_args": launch_args, **audit}))
 
 
@@ -3010,7 +3014,7 @@ def main(argv):
     route_parser.add_argument("--task-effort", choices=("medium", "high", "xhigh"),
                               help="effort justified by the task, before applying model minimums")
     route_parser.add_argument("--short-lookup", action="store_true", help="allow lower defaults for a read-only lookup")
-    route_parser.add_argument("--floor", nargs=2, metavar=("MODEL", "EFFORT"), help="latest escalated pair")
+    route_parser.add_argument("--floor", nargs=2, metavar=("FAMILY", "EFFORT"), help="latest escalated pair")
     route_parser.add_argument("--reserved-wave", action="store_true", help="route a reserved queue unit to Codex")
     route_parser.add_argument("--cli", choices=("claude", "codex"), help="explicit user CLI choice")
     route_parser.add_argument("--model", help="explicit user model choice")
@@ -3018,6 +3022,7 @@ def main(argv):
     route_parser.add_argument("--bias-exception", help="routing exception category, optionally followed by ': detail'")
     route_parser.add_argument("--approve-critical", action="store_true", help="the user explicitly approved critical quota")
     route_parser.add_argument("--parent", help="home session address for a shared-cache exception")
+    route_parser.add_argument("--cwd", help="target repository path for a shared-cache exception")
     route_parser.set_defaults(func=route)
     reserve_parser = sub.add_parser("reserve-wave", help="reserve the selected pinned queue units together")
     reserve_parser.add_argument("repo")

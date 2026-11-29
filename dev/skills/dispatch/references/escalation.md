@@ -45,7 +45,8 @@ the existing ladder below.
   user put on `opus`. Reapply the launch gate with the current quota and any valid override.
 - When the next rung is on a `critical` CLI, ask the user. A stall at the top rung (opus/xhigh
   or sol/xhigh) goes to the user; `fable` and `astra` are never a rung.
-- For a later phase, pass the latest escalated pair to `dispatch.py route --floor MODEL EFFORT`.
+- For a later phase, pass the latest escalated pair to `dispatch.py route --floor FAMILY EFFORT`.
+  Use the model family (for example, `sol`), as shown on the ladder.
   The route carries an `opus` floor onto Claude and a `terra` effort floor onto later writing
   or visual work. Other floors map to the lowest rung on the current bias's ladder that meets
   both minima. Without escalation, route the new phase on its own classification.
