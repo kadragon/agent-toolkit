@@ -92,6 +92,9 @@ not gate PR CI.
 
 ## Replay changes to the review-cycle policy
 
+The [conditional escalation pilot](ESCALATION-PILOT.md) reuses pinned fixtures to test
+initial-panel scheduling against a single independent reviewer with a fallback.
+
 Use `policy-replay.md` when a policy changes which findings can block or when checks run.
 Give an independent model the same scenarios and output instructions twice, once with the
 base cycle rules and once with the candidate rules. Use separate sessions with the same model
