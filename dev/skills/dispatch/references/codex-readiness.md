@@ -214,35 +214,17 @@ or `dispatch.py send --run <receipt> -- <address> '<first message>'` for an indi
 
 Preparation and dispatch startup share a local lock scoped to the Codex home. Shared-cache
 launches carry a Herdr label for that cache. Run preparation after all labeled children finish.
-Siblings from different Herdr homes can share the cache when the installed kadragon plugin versions
-match both the prepared snapshot and the versions at its pinned commit. Each Git marketplace in
-the shared home must point to a full commit SHA and have a matching installed checkout. A project
-marketplace override holds cross-home startup because dispatch cannot verify the effective checkout.
-Dispatch labels each child with its verified startup snapshot before releasing the cache lock.
-Every live child using that cache must carry the same snapshot label before a different home
-can launch. Let older children or children with an unverified startup finish before sharing the
-cache across homes.
-Use an explicit Herdr parent when launching from outside a home session.
+Children from different Herdr homes can share a pinned cache when the installed kadragon
+plugin versions match the prepared cache and the pinned commit. Before starting a pinned
+shared-cache child, dispatch checks for project marketplace overrides and verifies that each
+Git marketplace checkout matches its full commit SHA. Pin any other Git marketplaces in
+the shared home before using the cache. On an unpinned cache, wait for labeled children
+from other homes to finish or use a [verified wave](#verified-wave).
+Use an explicit Herdr parent when launching from outside a home session on an unpinned cache.
 For a same-home sibling on an unpinned cache, dispatch warns to run `prepare-codex`
 and compares the installed versions with a fresh fetch of the remote head. A failed check or a
 version mismatch holds startup. Standalone Codex startup and dispatch versions predating the label
 can still refresh an unpinned cache.
-
-When a live wave holds a cross-home launch because snapshot verification fails, choose one of
-these paths. When quota bias favors Codex and `prefer_expiring_passes` is set,
-check whether a verified wave can run before choosing Claude.
-
-- Wait for the labeled children to finish if the current wave is nearly done.
-- Use a [verified wave](#verified-wave) when the work needs Codex and the required guards can be
-  preserved in the isolated home.
-- For a unit that can launch directly in Claude, run Step 3's route with the same task tier,
-  `--bias-exception 'shared-cache hold'` and `--cwd "<target repo>"`. Use the returned arguments
-  for Step 4's Claude launch and pass the first message as the positional `MESSAGE`. Use the current Herdr home address
-  (`HC_TERMINAL_ID` or `--parent`). Dispatch verifies that a live child with the same cache label
-  belongs to another home and that the cross-home check holds Codex startup, then records the
-  exception in `run.json`. This also applies when Codex
-  has expiring passes. Critical Claude quota still requires explicit approval. Use the wait or
-  verified wave path for units that require reserved Codex delivery.
 
 Codex 0.172.0 starts a configured-marketplace upgrade on every startup, and a new marketplace
 commit force-reinstalls the plugins and deletes the previous version directories. A `ref` set to a

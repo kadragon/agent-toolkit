@@ -53,7 +53,6 @@ from dispatch import (
     resumes_pre_merge_stop,
     send,
     send_wave,
-    shared_cache_launch_label,
     terminal_name,
     timing,
     transcript_echoed,
@@ -665,135 +664,6 @@ class DispatchReceiptTests(DispatchTestCase):
             self.assertEqual(receipt["handoff"], {**self.HANDOFF, "extra_lines": extra_lines})
             self.assertEqual(submit.call_args.args[0].run, Path(payload["run"]))
             self.assertEqual(submit.call_args.args[0].message, "$task-next")
-
-    def test_shared_cache_hold_allows_claude_even_with_expiring_codex_passes(self):
-        self.quota.return_value = {**QUOTA_OK, "bias": "codex", "effective_bias": "codex",
-                                   "prefer_expiring_passes": True}
-        owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}
-        foreign = {"address": "t9", "state": "live", "parent": "t8"}
-        reply = SimpleNamespace(stdout=json.dumps(self.TERMINAL))
-        label = shared_codex.cache_label(Path(os.environ["CODEX_HOME"]))
-        for model, effort in (("haiku", "medium"), ("sonnet", "high"), ("opus", "high")):
-            with (
-                self.subTest(model=model),
-                tempfile.TemporaryDirectory() as directory,
-                patch("dispatch.hc_json", side_effect=[{"terminals": [foreign]},
-                                                       {"terminals": [owner]}, owner, self.TERMINAL]) as hc,
-                patch("dispatch.warn_linked_worktree"),
-                patch("dispatch.subprocess.run", return_value=reply) as run,
-                patch("dispatch.tempfile.mkdtemp", return_value=directory),
-                redirect_stdout(StringIO()) as stdout,
-            ):
-                launch(self.launch_args(directory, cli="claude", model=model, effort=effort, task=None,
-                                        message="/dev:task-next", bias_exception="shared-cache hold"))
-                hc.assert_any_call("ls", "--label", label, timeout=LAUNCH_LOOKUP_SECONDS)
-                argv = run.call_args.args[0]
-                self.assertEqual(argv[argv.index("claude"):][:5],
-                                 ["claude", "--model", model, "--effort", effort])
-                receipt = Path(json.loads(stdout.getvalue())["run"])
-                audit = json.loads(receipt.read_text(encoding="utf-8"))
-                self.assertEqual(audit["bias_exception"], "shared-cache hold")
-                self.assertNotIn("user_pin_reason", audit)
-
-    def test_route_shared_cache_hold_checks_the_launch_directory(self):
-        self.quota.return_value = {**QUOTA_OK, "bias": "codex", "effective_bias": "codex",
-                                   "prefer_expiring_passes": True}
-        foreign = {"address": "t9", "state": "live", "parent": "t8"}
-        args = ["route", "--tier", "mid", "--parent", "t6", "--bias-exception", "shared-cache hold"]
-        with (
-            patch("dispatch.hc_json", return_value={"terminals": [foreign]}) as hc,
-            patch("dispatch.shared_cache_launch_label", wraps=shared_cache_launch_label) as verify,
-        ):
-            with self.assertRaisesRegex(SystemExit, "shared-cache hold requires --cwd"):
-                main(args)
-            hc.assert_not_called()
-            with (
-                tempfile.TemporaryDirectory(prefix="route target ") as directory,
-                TextIOWrapper(BytesIO(), encoding="utf-8") as out,
-                redirect_stdout(out),
-            ):
-                main([*args, "--cwd", directory])
-                out.flush()
-                self.assertEqual(json.loads(out.buffer.getvalue())["launch_args"], [
-                    "--cli", "claude", "--model", "sonnet", "--effort", "medium",
-                    "--bias-exception", "shared-cache hold", "--parent", "t6", "--cwd", directory,
-                ])
-                self.assertEqual(verify.call_args.args[1], Path(directory).resolve())
-
-    def test_shared_cache_exception_requires_a_live_foreign_home_child(self):
-        self.quota.return_value = {**QUOTA_OK, "bias": "codex", "effective_bias": "codex"}
-        args = self.launch_args(Path.cwd(), cli="claude", model="opus", task=None,
-                                message="/dev:task-next", bias_exception="Shared-Cache Hold: t9")
-        for terminals in ([], [{"address": "t9", "state": "finished", "parent": "t8"}],
-                          [{"address": "t9", "state": "live", "parent": "t6"}],
-                          [{"address": "t9", "state": "live", "parent": None}]):
-            with (
-                self.subTest(terminals=terminals),
-                patch("dispatch.hc_json", return_value={"terminals": terminals}),
-                patch("dispatch.subprocess.run") as run,
-            ):
-                with self.assertRaisesRegex(SystemExit, "no live child from another home session"):
-                    launch(args)
-                run.assert_not_called()
-        with patch("dispatch.hc_json", side_effect=TimeoutError), patch("dispatch.subprocess.run") as run:
-            with self.assertRaisesRegex(SystemExit, "cannot check the shared Codex cache"):
-                launch(args)
-            run.assert_not_called()
-        args.dry_run = True
-        for malformed in (None, [{"state": "live", "parent": "t8"}],
-                          [{"address": "", "state": "live", "parent": "t8"}]):
-            with (
-                self.subTest(malformed=malformed),
-                patch("dispatch.hc_json", return_value={"terminals": malformed}),
-                patch("dispatch.warn_linked_worktree"),
-                patch("dispatch.subprocess.run") as run,
-                redirect_stdout(StringIO()),
-            ):
-                with self.assertRaisesRegex(SystemExit, "cannot check the shared Codex cache"):
-                    launch(args)
-                run.assert_not_called()
-
-    def test_shared_cache_exception_refuses_a_usable_codex_cache(self):
-        args = self.launch_args(Path.cwd(), cli="claude", model="sonnet", task=None,
-                                message="/dev:task-next", bias_exception="shared-cache hold")
-        foreign = {"address": "t9", "state": "live", "parent": "t8"}
-        with (
-            patch("dispatch.hc_json", return_value={"terminals": [foreign]}),
-            patch("dispatch.shared_cache_launch_label") as verify,
-            patch("dispatch.subprocess.run") as run,
-        ):
-            with self.assertRaisesRegex(SystemExit, "permits cross-home Codex startup"):
-                launch(args)
-        verify.assert_called_once()
-        run.assert_not_called()
-
-    def test_shared_cache_exception_requires_a_claude_launch_and_home_address(self):
-        for overrides, error in (
-            ({}, "shared-cache hold is only supported for Claude launches"),
-            ({"cli": "claude", "model": "opus", "task": None, "message": "/dev:task-next", "parent": None},
-             "shared-cache hold requires a home session address"),
-        ):
-            with (
-                self.subTest(overrides=overrides),
-                patch.dict(os.environ, {"HC_TERMINAL_ID": ""}),
-                patch("dispatch.hc_json") as hc,
-                patch("dispatch.subprocess.run") as run,
-            ):
-                with self.assertRaisesRegex(SystemExit, error):
-                    launch(self.launch_args(Path.cwd(), bias_exception="shared-cache hold", **overrides))
-                hc.assert_not_called()
-                run.assert_not_called()
-
-    def test_shared_cache_exception_does_not_approve_critical_quota(self):
-        self.quota.return_value = {**QUOTA_OK, "claude": {"state": "ok", "raw_state": "critical"},
-                                   "bias": "codex", "effective_bias": "codex", "prefer_expiring_passes": True}
-        args = self.launch_args(Path.cwd(), cli="claude", model="opus", task=None,
-                                message="/dev:task-next", bias_exception="shared-cache hold")
-        with patch("dispatch.hc_json") as hc, patch("dispatch.subprocess.run") as run:
-            with self.assertRaisesRegex(SystemExit, "claude quota is critical"):
-                launch(args)
-            hc.assert_not_called()
-            run.assert_not_called()
 
     def test_launch_keeps_the_receipt_when_terminal_lookup_fails_after_run(self):
         claude = {"task": None, "message": "/dev:task-next", "model": "opus"}
@@ -1857,14 +1727,14 @@ class DispatchReceiptTests(DispatchTestCase):
                     report, _ = self.collect_report(directory, {"state": "working"}, screen=screen)
                     self.assertEqual(report["stop_reason"], reason)
 
-    def test_another_home_cannot_launch_into_a_live_shared_codex_wave(self):
+    def test_another_home_cannot_launch_into_an_unpinned_shared_codex_wave(self):
         args = self.launch_args(Path.cwd(), parent="t8")
         owner = {"address": "t8", "state": "live", "cwd": str(Path.cwd())}
         first_home_child = {"address": "t7", "state": "live", "parent": "t6"}
         with patch("dispatch.hc_json", side_effect=[
             {"terminals": [owner, first_home_child]}, owner, {"terminals": [first_home_child]},
         ]) as hc, patch("dispatch.subprocess.run") as run:
-            with self.assertRaisesRegex(SystemExit, r"live wave uses this cache \(t7\).*'shared-cache hold'"):
+            with self.assertRaisesRegex(SystemExit, r"live wave uses this cache \(t7\)"):
                 launch(args)
         self.assertEqual(hc.call_args.args[:2], ("ls", "--label"))
         self.assertTrue(hc.call_args.args[2].startswith(f"{shared_codex.LABEL}="))
@@ -1891,120 +1761,87 @@ class DispatchReceiptTests(DispatchTestCase):
             remote.assert_called_once_with(home, versions, None)
             self.assertTrue(all(entry.args[0][0] != "hc" for entry in run.call_args_list))
 
-    def test_cross_home_launch_requires_a_matching_marketplace_pin(self):
+    def test_pinned_shared_cache_checks_launch_config_without_snapshot_labels(self):
         owner = {"address": "t8", "state": "live", "cwd": str(Path.cwd())}
-        sibling = {"address": "t9", "state": "live", "parent": "t8", "created_ms": 50}
-        versions = {"dev": "5.1.4", "guard": "1.0.2"}
+        child = {"address": "t9", "state": "live", "parent": "t8", "created_ms": 50}
+        versions = {"dev": "5.1.8", "guard": "1.0.2"}
         pin = "d" * 40
-        for case, ref, child_parent, expected, error in (
-            ("first child", pin, None, versions, None),
-            ("first child with override", pin, None, versions, None),
-            ("match", pin, "t6", versions, None),
-            ("unverified live child", pin, "t6", versions, "no matching startup snapshot"),
-            ("mixed live children", pin, "t6", versions, "no matching startup snapshot"),
-            ("floating", "main", "t6", versions, "live wave uses this cache"),
-            ("abbreviated", pin[:8], "t6", versions, "live wave uses this cache"),
-            ("version drift", pin, "t6", {**versions, "dev": "5.1.5"}, "marketplace versions changed"),
-            ("missing plugin at pin", pin, "t6", {"guard": "1.0.2"}, "marketplace versions changed"),
-            ("stale installed checkout", pin, "t6", versions, "installed checkout.*does not match"),
-            ("floating third-party", pin, "t6", versions, "marketplace 'third-party' is not pinned"),
-            ("project override", pin, "t6", versions, "cannot verify project marketplace overrides"),
-            ("unknown child owner", pin, None, versions, "live wave uses this cache"),
+        source = "https://example.invalid/kadragon.git"
+        for case, live_parent, error in (
+            ("first child", None, None),
+            ("project override", None, "cannot verify project marketplace overrides"),
+            ("foreign child", "t6", None),
+            ("same-home child", "t8", None),
+            ("project override", "t6", "cannot verify project marketplace overrides"),
+            ("project override", "t8", "cannot verify project marketplace overrides"),
+            ("stale checkout", "t6", "installed checkout.*does not match"),
+            ("floating third-party", "t6", "third-party.*not pinned"),
+            ("floating third-party", "t8", "third-party.*not pinned"),
+            ("plugin missing from catalog", "t6", "marketplace versions changed"),
         ):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(case=case, live_parent=live_parent), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
-                home = root / "codex"
-                project = root / "project"
+                home, project = root / "home", root / "project"
                 project.mkdir()
-                if case in ("project override", "first child with override"):
+                checkout = home / ".tmp/marketplaces/kadragon"
+                catalog = checkout / pinned_wave.CATALOG
+                catalog.parent.mkdir(parents=True)
+                write_json(catalog, {"name": "kadragon"})
+                write_json(checkout / ".codex-marketplace-install.json", {
+                    "source_type": "git", "source": source, "ref_name": pin, "sparse_paths": [],
+                    "revision": "a" * 40 if case == "stale checkout" else pin,
+                })
+                config = f'[marketplaces.kadragon]\nsource_type = "git"\nsource = "{source}"\nref = "{pin}"\n'
+                if case == "floating third-party":
+                    config += '[marketplaces.third-party]\nsource_type = "git"\nref = "main"\n'
+                (home / "config.toml").write_text(config, encoding="utf-8")
+                if case == "project override":
                     (project / ".codex").mkdir()
                     (project / ".codex/config.toml").write_text(
                         '[marketplaces.kadragon]\nref = "main"\n', encoding="utf-8",
                     )
-                if case == "match":
-                    (project / "config.toml").write_text('unrelated application config\n', encoding="utf-8")
-                for plugin, version in versions.items():
-                    (home / "plugins/cache/kadragon" / plugin / version).mkdir(parents=True)
-                write_json(home / "dispatch-prepared-cache.json", {"repo": str(root), "versions": versions})
-                other_ref = "main" if case == "floating third-party" else "e" * 40
-                marketplaces = ['[marketplaces.bundled]\nsource_type = "local"\n']
-                for name, commit in (("kadragon", ref), ("third-party", other_ref)):
-                    source = f"https://example.invalid/{name}.git"
-                    marketplaces.append(f'[marketplaces.{name}]\nsource_type = "git"\n'
-                                        f'source = "{source}"\nref = "{commit}"\n')
-                    checkout = home / ".tmp" / "marketplaces" / name
-                    catalog = checkout / (pinned_wave.CATALOG if name == "kadragon" else ".claude-plugin/marketplace.json")
-                    catalog.parent.mkdir(parents=True)
-                    write_json(catalog, {"name": name})
-                    revision = "a" * 40 if case == "stale installed checkout" and name == "kadragon" else commit
-                    write_json(checkout / ".codex-marketplace-install.json", {
-                        "source_type": "git", "source": source, "ref_name": revision,
-                        "sparse_paths": [], "revision": revision,
-                    })
-                (home / "config.toml").write_text("\n".join(marketplaces), encoding="utf-8")
-                foreign = {"address": "t7", "state": "live", "parent": child_parent}
-                children = [] if case.startswith("first child") else [foreign]
-                if case == "mixed live children":
-                    children.append({"address": "t10", "state": "live", "parent": "t8"})
-                replies = [{"terminals": [owner, *children]}, owner, {"terminals": children}]
-                if case in ("match", "unverified live child", "mixed live children"):
-                    replies.append({"terminals": [] if case == "unverified live child" else [foreign]})
-                replies.append(sibling)
-                reply = SimpleNamespace(stdout=json.dumps(sibling))
+                write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
+                label = shared_codex.cache_label(home)
+                children = [] if live_parent is None else [
+                    {"address": "t7", "state": "live", "parent": live_parent,
+                     "labels": {shared_codex.LABEL: label.split("=", 1)[1]}},
+                ]
+                expected = {"guard": versions["guard"]} if case == "plugin missing from catalog" else versions
                 with (
                     patch.dict(os.environ, {"CODEX_HOME": str(home)}),
-                    patch("dispatch.hc_json", side_effect=replies) as hc,
+                    patch("dispatch.hc_json", side_effect=[
+                        {"terminals": [owner, *children]}, owner, {"terminals": children}, child,
+                    ]) as hc,
+                    patch("dispatch.installed_plugin_versions", return_value=versions),
                     patch("shared_codex.ensure_commit") as ensure,
                     patch("shared_codex.remote_versions", return_value=expected) as remote,
-                    patch("dispatch.subprocess.run", return_value=reply) as run,
-                    patch("dispatch.send"), redirect_stdout(StringIO()) as stdout,
+                    patch("dispatch.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(child))) as run,
+                    patch("dispatch.send"),
+                    redirect_stdout(StringIO()) as stdout,
                 ):
+                    args = self.launch_args(project, parent="t8")
                     if error:
                         with self.assertRaisesRegex(SystemExit, error):
-                            launch(self.launch_args(project, parent="t8"))
+                            launch(args)
                     else:
-                        launch(self.launch_args(project, parent="t8"))
-                        report = json.loads(stdout.getvalue())
-                        self.assertEqual(report["parent"], "t8")
-                        self.assertEqual(report["plugin_versions"], versions)
-                if ref == pin and case != "unknown child owner":
-                    ensure.assert_called_once_with(root, pin)
-                    remote.assert_called_once_with(root, versions, pin)
-                else:
-                    remote.assert_not_called()
-                starts = [entry for entry in run.call_args_list if entry.args[0][:2] == ["hc", "run"]]
-                self.assertEqual(len(starts), 0 if error else 1)
-                if starts:
-                    labels = [arg for arg in starts[0].args[0] if arg.startswith(shared_codex.SNAPSHOT_LABEL + "=")]
-                    self.assertEqual(len(labels), 0 if case == "first child with override" else 1)
-                    if case == "match":
-                        hc.assert_any_call("ls", "--label", shared_codex.cache_label(home),
-                                           "--label", labels[0], timeout=LAUNCH_LOOKUP_SECONDS)
+                        launch(args)
 
-    def test_same_home_launch_compares_against_the_pinned_commit_not_the_remote_head(self):
-        owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}
-        sibling = {"address": "t7", "state": "live", "parent": "t6"}
-        versions = {"guard": "1.0.0"}
-        pin = "d" * 40
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
-            (home / "config.toml").write_text(f'[marketplaces.kadragon]\nref = "{pin}"\n', encoding="utf-8")
-            with (
-                patch.dict(os.environ, {"CODEX_HOME": directory}),
-                patch("dispatch.hc_json", side_effect=[
-                    {"terminals": [owner, sibling]}, owner, {"terminals": [sibling]}, self.TERMINAL,
-                ]),
-                patch("dispatch.installed_plugin_versions", return_value=versions),
-                patch("shared_codex.ensure_commit") as ensure,
-                patch("shared_codex.remote_versions", return_value=versions) as remote,
-                patch("dispatch.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(self.TERMINAL))),
-                patch("dispatch.send"), patch("builtins.print"),
-                patch("dispatch.tempfile.mkdtemp", return_value=directory),
-            ):
-                launch(self.launch_args(Path.cwd()))
-            ensure.assert_called_once_with(home, pin)
-            remote.assert_called_once_with(home, versions, pin)
+                starts = [entry.args[0] for entry in run.call_args_list if entry.args[0][:2] == ["hc", "run"]]
+                self.assertEqual(len(starts), 0 if error else 1)
+                if not error:
+                    if children:
+                        ensure.assert_called_once_with(home, pin)
+                        remote.assert_called_once_with(home, versions, pin)
+                    else:
+                        ensure.assert_not_called()
+                        remote.assert_not_called()
+                    self.assertEqual(json.loads(stdout.getvalue())["address"], "t9")
+                    self.assertEqual(
+                        [entry for entry in hc.call_args_list if entry.args[:2] == ("ls", "--label")],
+                        [call("ls", "--label", label, timeout=LAUNCH_LOOKUP_SECONDS)],
+                    )
+                    argv = starts[0]
+                    self.assertEqual([value for flag, value in zip(argv, argv[1:]) if flag == "--label"], [label])
 
     def test_same_home_launch_warns_when_the_marketplace_is_not_pinned(self):
         owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}

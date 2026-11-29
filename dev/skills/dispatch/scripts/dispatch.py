@@ -173,7 +173,6 @@ CODEX_SLUG = re.compile(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)")
 QUOTA_SCRIPT = Path(__file__).resolve().with_name("quota.py")
 TERMINAL_NAME_LIMIT = 32
 QUOTA_TIMEOUT_SECONDS = 10
-SHARED_CACHE_HOLD = "shared-cache hold"
 EXPIRING_PASS_EXCEPTIONS = ("production DB", "deploy")
 BIAS_EXCEPTIONS = ("unknown-cause debugging", "open grill/spec", "security", "auth", "data migration",
                    *EXPIRING_PASS_EXCEPTIONS)
@@ -284,10 +283,9 @@ def lock_shared_cache(home):
         yield
 
 
-def shared_cache_children(*labels):
-    filters = [part for label in labels for part in ("--label", label)]
+def shared_cache_children(label):
     try:
-        terminals = hc_json("ls", *filters, timeout=LAUNCH_LOOKUP_SECONDS)["terminals"]
+        terminals = hc_json("ls", "--label", label, timeout=LAUNCH_LOOKUP_SECONDS)["terminals"]
         if not isinstance(terminals, list) or any(not isinstance(terminal, dict) for terminal in terminals):
             raise ValueError("invalid terminal list")
         live_children = [terminal for terminal in terminals if terminal.get("state") == "live"]
@@ -300,25 +298,13 @@ def shared_cache_children(*labels):
     return live_children
 
 
-def has_foreign_shared_cache_child(children, parent):
-    owners = (terminal.get("parent") for terminal in children)
-    return any(isinstance(owner, str) and owner.strip() and owner != parent for owner in owners)
-
-
-def require_shared_cache_available(children, *, parent=None, preparing=False, pinned=False):
+def require_shared_cache_available(children, *, parent=None, preparing=False):
     others = [terminal for terminal in children
               if preparing or parent is None or terminal.get("parent") != parent]
-    if pinned and not preparing and parent is not None:
-        others = [terminal for terminal in others
-                  if not isinstance(terminal.get("parent"), str) or not terminal["parent"].strip()]
     if others:
-        guidance = ""
-        if not preparing:
-            if parent is None:
-                guidance = "; use --parent to associate siblings with a home session"
-            elif has_foreign_shared_cache_child(children, parent):
-                guidance = f"; for Claude use --bias-exception '{SHARED_CACHE_HOLD}'"
         addresses = ", ".join(terminal["address"] for terminal in others)
+        guidance = ("; use --parent to associate siblings with a home session"
+                    if parent is None and not preparing else "")
         raise SystemExit(f"shared-cache Codex startup withheld: a live wave uses this cache "
                          f"({addresses}); wait for it to finish or use a pinned wave{guidance}")
 
@@ -342,40 +328,23 @@ SHARED_CACHE_DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeE
                             pinned_wave.PinError, subprocess.SubprocessError)
 
 
-def shared_cache_launch_label(home, cwd, installed, children, parent):
+def verify_shared_cache_startup(home, cwd, installed, children, parent):
+    pin = None
     try:
         pin = shared_codex.marketplace_pin(home)
-        if not children and (pin is None or not installed):
-            return None
-        require_shared_cache_available(children, parent=parent, pinned=pin is not None)
+        if pin is not None:
+            shared_codex.verify_git_marketplace_pins(home, cwd, pin)
+        if not children:
+            return
+        if pin is None:
+            require_shared_cache_available(children, parent=parent)
         expected = verify_shared_cache_versions(home, installed, pin)
+        if pin is not None and installed != expected:
+            raise ValueError(f"marketplace versions changed ({expected})")
     except SHARED_CACHE_DATA_ERRORS as error:
-        if children:
+        if children or pin is not None:
             raise SystemExit(f"shared-cache Codex startup withheld: {error}; "
                              "prepare the cache between waves or use a pinned wave") from None
-        return None
-
-    if pin is None:
-        return None
-    cross_home = has_foreign_shared_cache_child(children, parent)
-    try:
-        if installed != expected:
-            raise ValueError(f"marketplace versions changed ({expected})")
-        snapshots = shared_codex.verify_git_marketplace_pins(home, cwd, pin)
-    except SHARED_CACHE_DATA_ERRORS as error:
-        if cross_home:
-            raise SystemExit(f"shared-cache Codex startup withheld: {error}; "
-                             "wait for the live wave to finish or use a pinned wave") from None
-        return None
-
-    label = shared_codex.cache_snapshot_label(snapshots, installed)
-    if cross_home:
-        verified = shared_cache_children(shared_codex.cache_label(home), label)
-        verified_addresses = {terminal["address"] for terminal in verified}
-        if any(terminal["address"] not in verified_addresses for terminal in children):
-            raise SystemExit("shared-cache Codex startup withheld: a live child has no matching startup snapshot; "
-                             f"wait for it to finish or use a pinned wave; for Claude use --bias-exception '{SHARED_CACHE_HOLD}'")
-    return label
 
 
 def resolve_codex_model(model):
@@ -1070,7 +1039,7 @@ def read_quota_snapshot():
     return snapshot
 
 
-def quota_audit(args, model, parent, snapshot):
+def quota_audit(args, model, snapshot):
     pinned = getattr(args, "user_pinned", False)
     approved = getattr(args, "approve_critical", False)
     reason = getattr(args, "bias_exception", None)
@@ -1086,23 +1055,6 @@ def quota_audit(args, model, parent, snapshot):
         raise SystemExit(f"{args.cli} quota is critical; --approve-critical requires explicit user approval")
 
     category = (reason or "").partition(":")[0].strip().casefold()
-    if category == SHARED_CACHE_HOLD:
-        if args.cli != "claude":
-            raise SystemExit("shared-cache hold is only supported for Claude launches")
-        if not parent:
-            raise SystemExit("shared-cache hold requires a home session address; pass --parent")
-        home = codex_home().resolve()
-        with lock_shared_cache(home):
-            children = shared_cache_children(shared_codex.cache_label(home))
-            if not has_foreign_shared_cache_child(children, parent):
-                raise SystemExit("shared-cache hold could not be verified: no live child from another home session")
-            try:
-                shared_cache_launch_label(home, Path(args.cwd).expanduser().resolve(),
-                                          installed_plugin_versions(), children, parent)
-            except SystemExit:
-                return audit
-        raise SystemExit("shared-cache hold could not be verified: the shared cache permits cross-home Codex startup")
-
     if snapshot is None:
         return audit
     preferred = snapshot["effective_bias"]
@@ -1128,8 +1080,8 @@ def quota_audit(args, model, parent, snapshot):
     return audit
 
 
-def launch_quota(args, model, parent):
-    return quota_audit(args, model, parent, read_quota_snapshot())
+def launch_quota(args, model):
+    return quota_audit(args, model, read_quota_snapshot())
 
 
 def route(args):
@@ -1147,12 +1099,9 @@ def route(args):
     bias = snapshot["effective_bias"] if snapshot else "none"
     reason = args.bias_exception
     category = (reason or "").partition(":")[0].strip().casefold()
-    if category == SHARED_CACHE_HOLD and not args.cwd:
-        raise SystemExit("shared-cache hold requires --cwd for the target repository")
     args.user_pinned = any((args.cli, args.model, args.effort))
-    args.cli, model, args.effort = routing.select(args, bias, category, SHARED_CACHE_HOLD)
-    parent = args.parent or os.environ.get("HC_TERMINAL_ID") or None
-    audit = quota_audit(args, model, parent, snapshot)
+    args.cli, model, args.effort = routing.select(args, bias, category)
+    audit = quota_audit(args, model, snapshot)
     launch_args = ["--cli", args.cli, "--model", model, "--effort", args.effort]
     if args.user_pinned:
         launch_args.append("--user-pinned")
@@ -1160,10 +1109,6 @@ def route(args):
         launch_args.extend(["--bias-exception", reason])
     if args.approve_critical:
         launch_args.append("--approve-critical")
-    if args.parent:
-        launch_args.extend(["--parent", args.parent])
-    if args.cwd:
-        launch_args.extend(["--cwd", args.cwd])
     print(json.dumps({"cli": args.cli, "model": model, "effort": args.effort, "launch_args": launch_args, **audit}))
 
 
@@ -1364,7 +1309,7 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
     if args.task is not None and not args.task.strip():
         raise SystemExit("first message is empty")
     home = args.parent or os.environ.get("HC_TERMINAL_ID") or None
-    quota = launch_quota(args, model, home)
+    quota = launch_quota(args, model)
     result_path = None
     child = None
     previous = getattr(args, "relaunch_from", None)
@@ -1478,19 +1423,16 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
             reply = hc_rpc("terminal.run", params, LAUNCH_LOOKUP_SECONDS)
         else:
             with lock_shared_cache(shared_home) if shared_home is not None else nullcontext():
-                snapshot_args = []
                 if shared_home is not None:
                     children = shared_cache_children(shared_label)
                     versions = installed_plugin_versions()
-                    snapshot_label = shared_cache_launch_label(shared_home, cwd.resolve(), versions, children, home)
-                    if snapshot_label is not None:
-                        snapshot_args = ["--label", snapshot_label]
+                    verify_shared_cache_startup(shared_home, cwd.resolve(), versions, children, home)
                     if "guard" in versions:
                         try:
                             guard_enabled_at_launch = shared_codex.guard_enabled(shared_home, cwd.resolve())
                         except (OSError, ValueError, AttributeError):
                             guard_enabled_at_launch = False
-                stdout = subprocess.run([*argv, *snapshot_args, *child], capture_output=True, text=True, encoding="utf-8", check=True,
+                stdout = subprocess.run([*argv, *child], capture_output=True, text=True, encoding="utf-8", check=True,
                                         timeout=LAUNCH_LOOKUP_SECONDS).stdout
     except SystemExit:
         with suppress(OSError):
@@ -3021,8 +2963,6 @@ def main(argv):
     route_parser.add_argument("--effort", choices=routing.EFFORTS, help="explicit user effort choice")
     route_parser.add_argument("--bias-exception", help="routing exception category, optionally followed by ': detail'")
     route_parser.add_argument("--approve-critical", action="store_true", help="the user explicitly approved critical quota")
-    route_parser.add_argument("--parent", help="home session address for a shared-cache exception")
-    route_parser.add_argument("--cwd", help="target repository path for a shared-cache exception")
     route_parser.set_defaults(func=route)
     reserve_parser = sub.add_parser("reserve-wave", help="reserve the selected pinned queue units together")
     reserve_parser.add_argument("repo")
@@ -3127,8 +3067,7 @@ def main(argv):
     wait_parser.add_argument("--stall-minutes", type=int, default=STALL_MINUTES)
     wait_parser.set_defaults(func=wait)
     launch_parser.add_argument("--bias-exception",
-                               help=f"routing exception category (including '{SHARED_CACHE_HOLD}' for Claude), "
-                               "optionally followed by ': detail'")
+                               help="routing exception category, optionally followed by ': detail'")
     launch_parser.add_argument("--user-pinned", action="store_true",
                                help="the user explicitly selected this CLI, model or effort")
     launch_parser.add_argument("--approve-critical", action="store_true",
