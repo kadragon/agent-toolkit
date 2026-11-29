@@ -14,6 +14,11 @@ SECURITY_PATH = re.compile(
     re.IGNORECASE,
 )
 SHIPPED_SCRIPT = re.compile(rb"^(dev|prod|guard|mods)/.*\.(sh|py|ps1|cjs|ts|tsx)\Z", re.DOTALL)
+OPERATIONAL_PATH = re.compile(
+    rb"(?:^|/)(?:deploy(?:ment)?s?|migrat(?:e|ions?)|prod(?:uction)?[/_-](?:db|database)|"
+    rb"cache[/_-]integrity)(?:/|[._-]|\Z)|\.(?:sql|tf|tfvars)\Z",
+    re.IGNORECASE,
+)
 
 
 def git(*args):
@@ -54,10 +59,15 @@ def binary_path(revision):
 def diff_reasons(revision):
     reasons = {}
     for path, previous_path, status, old_mode, new_mode in changed_paths(revision):
-        if SECURITY_PATH.search(path):
-            reasons.setdefault("security-path", {"path": display(path)})
-        if SHIPPED_SCRIPT.search(path):
-            reasons.setdefault("shipped-script", {"path": display(path)})
+        for changed in (path, previous_path):
+            if changed is None:
+                continue
+            if SECURITY_PATH.search(changed):
+                reasons.setdefault("security-path", {"path": display(changed)})
+            if SHIPPED_SCRIPT.search(changed):
+                reasons.setdefault("shipped-script", {"path": display(changed)})
+            if OPERATIONAL_PATH.search(changed):
+                reasons.setdefault("operational-path", {"path": display(changed)})
         if status.startswith(b"R"):
             reasons.setdefault("rename", {"path": display(path), "previous_path": display(previous_path)})
         if old_mode != new_mode and b"000000" not in (old_mode, new_mode):
@@ -78,15 +88,16 @@ def requires_dispatch_panel(receipt):
     if not isinstance(data, dict):
         raise ValueError("dispatch receipt must be a JSON object")
     if "review_policy" in data:
-        return data["review_policy"] != "head-bound"
+        return data["review_policy"] not in ("head-bound", "risk-based")
     legacy = data.get("require_review_sources")
     return legacy is not None and legacy is not False
 
 
 def classify(args):
     base = git("rev-parse", "--verify", "--end-of-options", f"{args.base}^{{commit}}").decode("ascii").strip()
-    head = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    head = git("rev-parse", "--verify", "--end-of-options", f"{args.head}^{{commit}}").decode("ascii").strip()
     reasons = diff_reasons(f"{base}...{head}")
+    diff_requires_panel = bool(reasons)
     if git("rev-parse", "--path-format=absolute", "--git-dir") != git(
         "rev-parse", "--path-format=absolute", "--git-common-dir"
     ):
@@ -110,6 +121,9 @@ def classify(args):
         "base": base,
         "head": head,
         "route": route,
+        "panel_required": diff_requires_panel or any(
+            reason in reasons for reason in ("three-source-review", "panel-requested", "panel-running")
+        ),
         "reasons": [{"code": code, **detail} for code, detail in reasons.items()],
         "ci_required": bool(reasons),
         "claude_effort": "high" if "security-path" in reasons else None,
@@ -119,6 +133,7 @@ def classify(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True)
+    parser.add_argument("--head", default="HEAD")
     parser.add_argument("--dispatch-run", default="")
     parser.add_argument("--no-hub", action="store_true")
     parser.add_argument("--lite", action="store_true", help="request lite subject to the floor")

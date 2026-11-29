@@ -2,8 +2,8 @@
 
 Step 3 of `task-review-cycle`. Sources tag their findings: `code-review` (the reviewer's
 `code-review` run), `contract` (the reviewer's Sprint Contract grading), `comments` (the
-separate advisory pass, `comment-rules.md`), and on every non-lite
-route the panel's `agy` and `codex`. Lite has one source, the engine that did not drive the cycle
+separate advisory pass, `comment-rules.md`), and on panel routes `agy` and `codex`. On
+single-reviewer routes the source is the engine that did not drive the cycle
 (`risk-routing.md` → *Lite reviewer*): when that is `codex`, `contract` comes from the
 orchestrator's inline grading.
 
@@ -178,6 +178,14 @@ results from Step 3 and late reclaim. A missing required source blocks readiness
 except for a confirmed agy quota skip on the final head with Claude and Codex complete and CI
 green on that head. Keep pending results available for resume and follow the existing review
 budget when reclaiming.
+
+For `review_policy: risk-based`, refresh the risk floor on the final committed head. If
+`panel_required` is true, follow the same three-source rules. Otherwise record the single
+independent reviewer in `review.sources` and its `"complete"` outcome in `review_sources`.
+Both routes require `ci: "success"` on that head. The report gate evaluates the committed diff
+in the receipt's checkout against `refs/remotes/origin/HEAD` and requires the panel if that
+comparison is unavailable. After a repair or resync, re-evaluate the floor before selecting the
+sources for confirmation.
 
 After final verification, pass the pre-merge report as UTF-8 JSON on stdin to the installed
 dispatch script. Use the assigned path beside the current dispatch receipt. The helper exits 0 even

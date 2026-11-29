@@ -194,7 +194,8 @@ def child_name(repo, title):
     return f"{base}-{slug}"[:TERMINAL_NAME_LIMIT].rstrip("-")
 
 
-def child_argv(cli, model, effort, message, keep_connectors, result=None, *, trust_hooks=False, require_review_sources=False):
+def child_argv(cli, model, effort, message, keep_connectors, result=None, *, trust_hooks=False,
+               require_review_sources=False, risk_based=False):
     if cli == "codex":
         if message:
             raise SystemExit("codex takes no first message at launch; use dispatch.py send")
@@ -218,7 +219,7 @@ def child_argv(cli, model, effort, message, keep_connectors, result=None, *, tru
                                   str(result.with_name("run.json")), "delivered"])
         report = ["--append-system-prompt", f"On receipt of the task, before starting work, run `{acknowledge}`. "
                   "If the acknowledgment fails, report unavailable startup timing and continue the task. "
-                  + report_instruction(result, require_review_sources=require_review_sources)]
+                  + report_instruction(result, require_review_sources=require_review_sources, risk_based=risk_based)]
     return ["claude", "--model", model, "--effort", effort,
             "--settings", json.dumps(settings, separators=(",", ":")), *report, message]
 
@@ -371,7 +372,7 @@ def resolve_codex_model(model):
     return max(versions)[1]
 
 
-def report_instruction(result, *, require_review_sources=False):
+def report_instruction(result, *, require_review_sources=False, risk_based=False):
     instruction = (f"Write progress at phase boundaries and the final report as UTF-8 JSON to {result} "
             "(write a temporary sibling, then rename over it). Fields: status (working, done, ready, "
             "blocked, or merged), phase, summary (at most three lines), and optional worktree, "
@@ -386,7 +387,13 @@ def report_instruction(result, *, require_review_sources=False):
         "Report ready only with passed review on head and passing CI. In every PR completion "
         "report, keep the review record and use the PR's head commit in head."
     )
-    if require_review_sources:
+    if risk_based:
+        instruction += (
+            " Use task-review-cycle's risk floor for the final committed head. Include review_sources "
+            "with complete outcomes for the independent reviewers in review.sources. When the floor "
+            "requires the panel, apply the three-source rules below."
+        )
+    if require_review_sources or risk_based:
         instruction += (
             " Also include review_sources with claude, agy and codex outcomes. "
             "Use the same lowercase names in review.sources. "
@@ -614,8 +621,8 @@ def review_record(result):
 def requires_review_sources(run):
     """Receipts launched with an explicit review_policy never use the legacy require_review_sources flag."""
     if "review_policy" in run:
-        # Only head-bound relaxes the gate; three-source, null or unrecognized values fail closed.
-        return run["review_policy"] != "head-bound"
+        # Candidate-dependent requirements are evaluated with the committed diff.
+        return run["review_policy"] not in ("head-bound", "risk-based")
     return run.get("require_review_sources", False)
 
 
@@ -633,13 +640,13 @@ def standalone_hub_review(message, handoff):
             and command[:1] == ["$task-review"] and "--no-hub" not in command[1:])
 
 
-def review_policy_fields(three_source):
+def review_policy_fields(three_source, *, risk_based=False):
     if three_source:
         return {"review_policy": "three-source", "require_review_sources": True}
-    return {"review_policy": "head-bound"}
+    return {"review_policy": "risk-based" if risk_based else "head-bound"}
 
 
-def review_problem(result, *, require_review_sources=False):
+def review_problem(result, *, require_review_sources=False, risk_based=False):
     review = review_record(result)
     status = review.get("status")
     head = result.get("head")
@@ -665,22 +672,51 @@ def review_problem(result, *, require_review_sources=False):
             return "Passing CI is required after an agy quota skip"
     elif require_review_sources and not {"claude", "agy", "codex"}.issubset(sources):
         return "Independent review record must list claude, agy and codex"
+    if risk_based:
+        if (result["status"] in {"ready", "merged"} or result.get("pr")) and result.get("ci") != "success":
+            return "Passing CI is required for a risk-based dispatch report"
+        outcomes = result.get("review_sources")
+        if not isinstance(outcomes, dict) or not any(
+            source in REVIEW_SOURCES and outcomes.get(source) == "complete" for source in sources
+        ):
+            return "A completed independent review is required for the reported head"
     return None
 
 
-def gate_review_result(result, *, require_review_sources):
+def gate_review_result(result, run):
+    if result["status"] != "ready" and not reviewable_completion(result):
+        return result
+    risk_based = run is not None and run.get("review_policy") == "risk-based"
+    require_review_sources = run is None or requires_review_sources(run)
+    if risk_based:
+        require_review_sources = risk_based_panel(run, result.get("head"))
     if require_review_sources:
         result = gate_required_reviews(result)
-    status = result["status"]
-    if status != "ready" and not reviewable_completion(result):
+    if result["status"] == "blocked":
         return result
-    reason = review_problem(result, require_review_sources=require_review_sources)
+    reason = review_problem(result, require_review_sources=require_review_sources, risk_based=risk_based)
     if not reason:
         return result
-    if status == "ready":
+    if result["status"] == "ready":
         return {**result, "status": "blocked", "phase": "review-state", "summary": reason}
     warning = result.get("review_warning")
     return {**result, "review_warning": f"{warning} | {reason}" if warning else reason}
+
+
+def risk_based_panel(run, head):
+    """Classify the reported commit in the receipt's repository, including linked-worktree commits."""
+    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+        return True
+    floor = Path(__file__).resolve().parents[2] / "task-review-cycle" / "scripts" / "risk_floor.py"
+    try:
+        output = subprocess.check_output(
+            [sys.executable, "-I", str(floor), "--base", "refs/remotes/origin/HEAD", "--head", head],
+            cwd=run["cwd"], stderr=subprocess.DEVNULL, timeout=5,
+        )
+        decision = json.loads(output)
+        return decision["head"] != head or decision["panel_required"] is not False
+    except (KeyError, OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return True
 
 
 def dispatch_pre_merge_stop(run):
@@ -710,12 +746,11 @@ def report_review(args):
         receipt = path.with_name("run.json")
         # Preserve the three-source gate for callers that do not have a dispatch receipt.
         run = load_run(receipt, allow_pending=True) if receipt.exists() else None
-        required = requires_review_sources(run) if run is not None else True
         pre_merge_stop = dispatch_pre_merge_stop(run or {}) and not args.resume_merge
         raw_limits = ((run or {}).get("handoff") or {}).get("git_limits")
         limits = " ".join(raw_limits.casefold().split()) if isinstance(raw_limits, str) else ""
         review_gate_candidate = {**result, "status": "ready"} if result["status"] == "working" else result
-        gated = gate_review_result(review_gate_candidate, require_review_sources=required)
+        gated = gate_review_result(review_gate_candidate, run)
         if gated["status"] == "ready":
             if result["status"] == "working" and (pre_merge_stop or limits in {"pr-only", "no-push", "implementation-only"}):
                 gated = {**result, "status": "blocked", "phase": "review-state",
@@ -1314,13 +1349,13 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
     child = None
     previous = getattr(args, "relaunch_from", None)
     resume = None
-    three_source = args.cli == "codex" and (
-        handoff["work_kind"] != "standalone" or standalone_hub_review(args.task, handoff)
-    )
+    three_source = args.cli == "codex" and standalone_hub_review(args.task, handoff)
+    risk_based = args.cli == "codex" and handoff["work_kind"] in {"queue", "new"}
     if previous:
         previous = Path(previous).expanduser().resolve()
         previous_run = load_run(previous)
         three_source = three_source or requires_review_sources(previous_run)
+        risk_based = risk_based or previous_run.get("review_policy") == "risk-based"
         resume = pre_merge_resume(previous, previous_run, cwd.resolve())
         try:
             history = phase_timing.read(timing_path(previous))
@@ -1329,7 +1364,7 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
             history = phase_timing.empty_history()
     else:
         history = phase_timing.empty_history()
-    launch_policy = review_policy_fields(three_source)
+    launch_policy = review_policy_fields(three_source, risk_based=risk_based)
     if args.cli == "claude":
         matching_resume = resumes_pre_merge_stop(resume, cwd.resolve(), "claude", args.message)
         if matching_resume:
@@ -1361,7 +1396,8 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
     warn_linked_worktree(cwd)
     if child is None:
         child = child_argv(args.cli, model, args.effort, message, args.keep_connectors, result_path,
-                           trust_hooks=trust_hooks, require_review_sources=three_source)
+                           trust_hooks=trust_hooks, require_review_sources=three_source,
+                           risk_based=launch_policy["review_policy"] == "risk-based")
     labels = {"title": title} if title else {}
     shared_home = codex_home().resolve() if args.cli == "codex" and not wave else None
     shared_label = shared_codex.cache_label(shared_home) if shared_home is not None else None
@@ -1413,7 +1449,7 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
         # creation time let them read policy without matching any real terminal.
         try:
             write_json(receipt, {"launch_pending": True, "address": "", "created_ms": -1,
-                                 "parent": home, "handoff": handoff, **launch_policy})
+                                 "parent": home, "handoff": handoff, "cwd": str(cwd.resolve()), **launch_policy})
         except OSError as error:
             raise SystemExit(f"Claude launch withheld; could not publish review policy: {error}") from None
         save_launch_timing()
@@ -1952,11 +1988,30 @@ def send_task(args, run_path):
     next_warning_page = 1
     startup_page_count = None
     saw_bypass_notice = False
+    saw_startup_notice = False
+    trust_startup = bool(run and not run.get("wave") and run.get("trust_hooks") is True and run["sent"] is False)
+    warning_owner = run
     warning_withheld = f"{address}: task withheld; inspect the Codex warning with F2"
     dismissed_warning_turn = None
     closing_warning = None
     closing_warning_until = 0
     prefetched_warning = None
+
+    def warning_terminal():
+        nonlocal warning_owner
+        terminal = hc_json("get", address)
+        if warning_owner is None:
+            if terminal.get("address") != address or type(terminal.get("created_ms")) is not int:
+                raise SystemExit(warning_withheld)
+            warning_owner = {key: terminal.get(key) for key in ("address", "parent", "created_ms")}
+        verify_terminal(warning_owner, terminal)
+        return terminal
+
+    def warning_turn_allowed(turn):
+        if resend:
+            return turn == run.get("sent_turn")
+        return continuation or turn in (0, 1)
+
     try:
         deadline = time.monotonic() + 30
         while True:
@@ -1966,7 +2021,7 @@ def send_task(args, run_path):
             else:
                 screen_reads += 1
                 screen, text = read_codex_screen(address, with_text=True)
-            if resend and screen != "ready":
+            if resend and screen not in {"ready", "warning", "warning-view"} and closing_warning is None:
                 if screen == "waiting":
                     print_screen_tail(address, text, run)
                 raise SystemExit(f"{address}: resend withheld; the Codex composer is not clear")
@@ -1983,8 +2038,6 @@ def send_task(args, run_path):
                     continue
                 closing_warning = None
             if screen in {"warning", "warning-view"}:
-                if not run or run.get("wave") or run.get("trust_hooks") is not True or run["sent"] is not False:
-                    raise SystemExit(warning_withheld)
                 if screen == "warning-view":
                     if position is None:
                         raise SystemExit(warning_withheld)
@@ -1998,23 +2051,25 @@ def send_task(args, run_path):
                         raise SystemExit(warning_withheld)
                     if startup_page_count is None:
                         startup_page_count = count
-                    # Only the weekly usage notice may be appended or appear in a later viewer.
-                    if ((dismissed_warning_turn is not None or page > startup_page_count)
-                            and not WEEKLY_LIMIT_NOTICE.fullmatch(notice)):
+                    weekly_notice = WEEKLY_LIMIT_NOTICE.fullmatch(notice)
+                    # Only opted-in startup may consume other recognized notices.
+                    if not weekly_notice and (
+                        not trust_startup or dismissed_warning_turn is not None or page > startup_page_count
+                    ):
                         raise SystemExit(warning_withheld)
                     warning_count = count
                     if page == next_warning_page:
                         rewinding = page > 1 and (warning_page == 0 or page < warning_page)
                         if not rewinding:
                             saw_bypass_notice = saw_bypass_notice or notice == HOOK_BYPASS_NOTICE
-                            if page == count and not saw_bypass_notice:
+                            saw_startup_notice = saw_startup_notice or not weekly_notice
+                            if page == count and saw_startup_notice and not saw_bypass_notice:
                                 raise SystemExit(warning_withheld)
-                        terminal = hc_json("get", address)
-                        verify_terminal(run, terminal)
+                        terminal = warning_terminal()
                         # Herdr can report working while the local warning viewer owns the input.
                         turn = terminal["turn"]
                         expected_turn = warning_turn if warning_turn is not None else dismissed_warning_turn
-                        if (terminal["state"] != "live" or turn not in (0, 1)
+                        if (terminal["state"] != "live" or not warning_turn_allowed(turn)
                                 or (expected_turn is not None and turn != expected_turn)):
                             raise SystemExit(warning_withheld)
                         if rewinding:
@@ -2025,6 +2080,7 @@ def send_task(args, run_path):
                             dismissed_warning_turn = turn
                             warning_turn, warning_count, warning_page = None, None, 0
                             next_warning_page = 1
+                            saw_startup_notice = False
                             closing_warning = position
                             closing_warning_until = min(deadline, time.monotonic() + WARNING_CLOSE_SETTLE_SECONDS)
                             time.sleep(SCREEN_POLL_SECONDS)
@@ -2039,11 +2095,13 @@ def send_task(args, run_path):
                     counts = WARNING_FOOTER.findall(footer)
                     if len(counts) != 1 or not (count := int(counts[0])):
                         raise SystemExit(warning_withheld)
-                    terminal = hc_json("get", address)
-                    verify_terminal(run, terminal)
+                    terminal = warning_terminal()
                     turn = terminal["turn"]
-                    if (terminal["state"] != "live" or (terminal.get("status") or {}).get("state") != "idle"
-                            or not (turn == 0 or (turn == 1 and startup_composer(text)))
+                    status = (terminal.get("status") or {}).get("state")
+                    continued = continuation or (resend and run.get("sent_continuation") is True)
+                    if (terminal["state"] != "live" or not (status == "idle" or (continued and status == "done"))
+                            or not warning_turn_allowed(turn)
+                            or (not continued and turn == 1 and not startup_composer(text))
                             or (dismissed_warning_turn is not None and turn != dismissed_warning_turn)):
                         raise SystemExit(warning_withheld)
                     hc_json("keys", address, "f2")
@@ -2074,11 +2132,13 @@ def send_task(args, run_path):
                 print(f"warning: cleared a stray draft from the composer: {stray_draft!r}", file=sys.stderr)
                 stray_draft = None
             if screen == "ready":
-                terminal = hc_json("get", address)
-                if run:
+                terminal = (warning_terminal() if dismissed_warning_turn is not None else hc_json("get", address))
+                if dismissed_warning_turn is None and run:
                     verify_terminal(run, terminal)
-                if dismissed_warning_turn is not None and terminal["state"] != "live":
-                    raise SystemExit(f"{address}: task withheld; Codex exited after closing the warning")
+                if dismissed_warning_turn is not None and (
+                    terminal["state"] != "live" or terminal["turn"] != dismissed_warning_turn
+                ):
+                    raise SystemExit(f"{address}: task withheld; Codex changed turns or exited after closing the warning")
                 status = (terminal.get("status") or {}).get("state")
                 if resend:
                     sent_turn = run.get("sent_turn")
@@ -2101,7 +2161,7 @@ def send_task(args, run_path):
                         if snapshot == "hooks":
                             raise SystemExit(f"{address}: task withheld; inspect the Codex hook status with /hooks")
                         if snapshot in {"warning", "warning-view"}:
-                            if dismissed_warning_turn is None or time.monotonic() >= deadline:
+                            if time.monotonic() >= deadline:
                                 raise SystemExit(warning_withheld)
                             prefetched_warning = snapshot, startup_text
                             continue
@@ -2140,6 +2200,7 @@ def send_task(args, run_path):
             message += "\n\n" + report_instruction(
                 run_path.with_name("result.json"),
                 require_review_sources=requires_review_sources(run),
+                risk_based=run.get("review_policy") == "risk-based",
             )
         sent_message = message.strip()
         echoed_before = transcript_echoed(text, sent_message)
@@ -2630,9 +2691,8 @@ def collect_result(path, close, force, stall_minutes, *, warn_drift=True, deadli
             raise
         print(error, file=sys.stderr)
         result, written = None, None
-    required = requires_review_sources(run)
     if result:
-        result = gate_review_result(result, require_review_sources=required)
+        result = gate_review_result(result, run)
     timeout = remaining_wait(deadline) if deadline is not None else None
     if deadline is not None and run.get("closed_reason"):
         return {"address": run["address"], "status": None, "state": "finished", "result": result,
@@ -2674,8 +2734,7 @@ def collect_result(path, close, force, stall_minutes, *, warn_drift=True, deadli
         if not force and result and (finished or status in {"idle", "done"}):
             paused = result["status"] == "ready"
             merging = (result["status"] == "working" and result["phase"] == "merge"
-                       and not review_problem(result, require_review_sources=required)
-                       and (not required or not missing_reviews(result)))
+                       and gate_review_result({**result, "status": "ready"}, run)["status"] == "ready")
             if paused or merging:
                 merge_status = confirm_ready_merge(path, result, allow_recorded_merge=paused)
                 ready = merge_status == "merged" or (
