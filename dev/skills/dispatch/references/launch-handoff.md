@@ -87,6 +87,7 @@ Merge separate PRs sequentially in the chosen order. Before each merge:
    both result and review heads equal to the live PR head. Check required CI on that head.
    If review is missing or stale, have the child refresh the pre-merge report.
 3. From the child's checkout, use `cycle_state.py authorize --branch <child-feature-branch>
-   --action base-merge`. Its archived contract is the authority. On GitHub, use
+   --action base-merge`. Use the child's archived contract without creating another contract,
+   branch or worktree. On denial, report it and stop. On GitHub, use
    `gh pr merge --match-head-commit <reviewed SHA>` with the granted strategy. Confirm the
    merge before retiring the child's archive and cleaning up.

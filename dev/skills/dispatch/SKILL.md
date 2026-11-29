@@ -59,8 +59,12 @@ Classify the task before calling `dispatch.py route --tier <tier> --task-effort 
 Use `medium` for clear contracts and inexpensive mistakes, `high` for implementation or review
 judgment and `xhigh` for unknown-cause debugging, unresolved requirements or costly mistakes.
 Use `--short-lookup` for a brief read-only lookup. Pin CLI, model or effort only when the user
-chose it, and use `--approve-critical` only with explicit approval. Give an applicable task reason
-when using `--bias-exception`; the command reports the categories it accepts.
+chose it, and use `--approve-critical` only with explicit approval.
+
+For top-tier work under Codex bias, pass `--bias-exception` with an applicable category
+(`unknown-cause debugging`, `open grill/spec`, `security`, `auth`, `data migration`,
+`production DB` or `deploy`). When `prefer_expiring_passes` is true, only `production DB`
+and `deploy` qualify. The command accepts optional detail after the category and a colon.
 
 For ordinary queue work, use `dispatch.py pick <repo>` and size for the hardest eligible item.
 If there is no queue, tell the user and offer the new-work command.
@@ -87,7 +91,7 @@ pass `--git-limits='not specified'`. Use `--no-git-writes` for implementation-on
 See [Git authority](references/launch-handoff.md#git-authority-in-the-handoff).
 
 Use a title in the user's language and expand the chosen route's `launch_args` into separate
-arguments. For Claude:
+arguments. Use a positional first message for Claude.
 
 ```sh
 python3 -I "<dispatch>/scripts/dispatch.py" launch --cli claude --model <model> --effort <effort> \
@@ -95,7 +99,7 @@ python3 -I "<dispatch>/scripts/dispatch.py" launch --cli claude --model <model> 
   --request='<verbatim request>' --unit='<assigned unit>' '<first message>'
 ```
 
-For Codex:
+Use `--task` for the first Codex message.
 
 ```sh
 python3 -I "<dispatch>/scripts/dispatch.py" launch --cli codex --model <family> --effort <effort> \
