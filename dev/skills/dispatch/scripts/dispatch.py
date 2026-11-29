@@ -370,6 +370,7 @@ def report_instruction(result, *, require_review_sources=False):
     instruction += (
         ' For a pre-merge report, set review to {"head": "<reviewed commit SHA or null>", '
         '"sources": ["<reviewer name>"], "status": "passed|missing|pending"}. '
+        "For a working pre-merge candidate, set phase to merge. "
         "Report ready only with passed review on head and passing CI. In every PR completion "
         "report, keep the review record and use the PR's head commit in head."
     )
@@ -674,7 +675,7 @@ def report_review(args):
             raise ValueError("--resume-merge expects a working report")
         if args.pause and result["status"] != "ready":
             raise ValueError("--pause expects a ready report")
-        if (result["status"] == "working" and result["phase"] != "merge" and not args.resume_merge
+        if (result["status"] == "working" and result["phase"] not in {"merge", "pre-merge"} and not args.resume_merge
                 and not {"review", "review_sources"}.intersection(result)):
             write_atomic(path, raw.decode("utf-8-sig"))
             return

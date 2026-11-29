@@ -1464,16 +1464,21 @@ class DispatchReceiptTests(DispatchTestCase):
             receipt = Path(directory) / "run.json"
             write_json(receipt, {**self.RECEIPT, "review_policy": "three-source"})
             path = receipt.with_name("result.json")
-            for phase, expected in (
-                ("intake", progress),
-                ("merge", {
+            review_progress = {**progress, "phase": "review", "head": "a" * 40, "pr": 123}
+            for payload, expected in (
+                (progress, progress),
+                (review_progress, review_progress),
+                ({**review_progress, "phase": "pre-merge"}, {
+                    **review_progress, "status": "blocked", "phase": "review-sources",
+                    "summary": "claude: no completed result\nagy: no completed result\ncodex: no completed result",
+                }),
+                ({**progress, "phase": "merge"}, {
                     **progress, "status": "blocked", "phase": "review-sources",
                     "summary": "claude: no completed result\nagy: no completed result\ncodex: no completed result",
                 }),
             ):
-                with self.subTest(phase=phase):
-                    payload = json.dumps({**progress, "phase": phase}).encode("utf-8")
-                    with patch("sys.stdin", TextIOWrapper(BytesIO(payload))):
+                with self.subTest(phase=payload["phase"]):
+                    with patch("sys.stdin", TextIOWrapper(BytesIO(json.dumps(payload).encode("utf-8")))):
                         report_review(SimpleNamespace(result=path, pause=False, resume_merge=False))
                     self.assertEqual(json.loads(path.read_text(encoding="utf-8")), expected)
 
