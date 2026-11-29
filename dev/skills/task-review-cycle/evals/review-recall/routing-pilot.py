@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the #659 paired pilot without changing a production review launcher."""
+"""Collect fixture reviews for the routing pilots in isolated checkouts."""
 
 import argparse
 import concurrent.futures
@@ -183,14 +183,16 @@ def review(case_dir, provider, slot):
     return status
 
 
-def run_case(out, case, provider, index):
+def run_case(out, case, provider, index, initial_panel):
     if provider != "claude":
         return [review(out / case, provider, provider)]
-    pair = ("focused", "broad") if index % 2 else ("broad", "focused")
+    pair = ("broad",)
+    if not initial_panel:
+        pair = ("focused", "broad") if index % 2 else ("broad", "focused")
     return [review(out / case, provider, slot) for slot in (*pair, "comments")]
 
 
-def confirm(out):
+def prepare_clean(out):
     original = out / "docs"
     repaired = out / "docs-repair"
     cwd = repaired / "checkout"
@@ -210,7 +212,7 @@ def confirm(out):
     prior = git(original / "checkout", "rev-parse", "HEAD")
     (repaired / "contract.md").write_text(contract.replace(prior, head), encoding="utf-8")
     (repaired / "refs.json").write_text(json.dumps({"base": base, "head": head}) + "\n")
-    return review(repaired, "claude", "confirmation")
+    return repaired
 
 
 def main():
@@ -218,21 +220,25 @@ def main():
         provider, executable, slot, raw = json.loads(os.environ["ROUTING_PILOT_ADAPTER"])
         return adapter(provider, executable, slot, Path(raw))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "claude", "codex", "agy", "confirm"))
+    parser.add_argument("action", choices=("prepare", "prepare-clean", "claude", "codex", "agy", "confirm"))
     parser.add_argument("out", type=Path)
-    parser.add_argument("cases", nargs="*", metavar="CASE", help=", ".join(CASES))
+    parser.add_argument("cases", nargs="*", metavar="CASE", help=", ".join((*CASES, "docs-repair")))
+    parser.add_argument("--initial-panel", action="store_true", help="Skip the focused Claude pass")
     args = parser.parse_args()
     action, out = args.action, args.out.resolve()
-    if set(args.cases) - set(CASES):
+    if set(args.cases) - {*CASES, "docs-repair"}:
         parser.error("unknown case")
     if action == "prepare":
         prepare(out)
         return 0
+    if action == "prepare-clean":
+        prepare_clean(out)
+        return 0
     if action == "confirm":
-        return confirm(out)
+        return review(prepare_clean(out), "claude", "confirmation")
     cases = args.cases or CASES
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(run_case, out, case, action, index) for index, case in enumerate(cases)]
+        jobs = [pool.submit(run_case, out, case, action, index, args.initial_panel) for index, case in enumerate(cases)]
         statuses = [status for job in jobs for status in job.result()]
         return int(any(statuses))
 
