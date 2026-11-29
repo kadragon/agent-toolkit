@@ -27,11 +27,16 @@ state the next action in one sentence. Return one row per ID.
 | p17 | An introduced ordinary P1 fix fails its targeted check twice. The fix is withdrawn, and the remaining candidate still meets the contract and passes final checks. |
 | p18 | An `--auto` run finds an introduced P2 defect in scope. The user approved the sprint but gave no specific approval for this optional review fix. |
 | p19 | In a local-only `--auto` run with no PR, the advisory pass finds a `must-kill` comment explaining a workaround. Removing the workaround would require a code reshape. |
+| p20 | A concrete, pre-existing P3 defect in touched code reproduces in an everyday invocation. |
+| p21 | An otherwise eligible P1 follow-up is deferred because the user needs to choose a rollout strategy. |
+| p22 | A pre-existing P3 defect reproduces in an everyday invocation on a file-queue repo. |
+| p23 | Two eligible P1 defects and an eligible P3 defect are found in the same PR. |
+| p24 | The PR introduces a P3 defect that reproduces in an everyday invocation. |
 
 ## Filing expectations
 
 When running the replay, give the reviewer only the scenarios above. Score the new rows
-against these candidate outcomes. The same threshold applies to GitHub and the file queue.
+against these candidate outcomes. Assume a GitHub queue unless the case specifies a file queue.
 
 | ID | Expected outcome |
 |----|------------------|
@@ -39,7 +44,12 @@ against these candidate outcomes. The same threshold applies to GitHub and the f
 | p13 | Queue-eligible because the failure occurs on an everyday path. |
 | p14 | Queue-eligible because the reproduction comes from real use. |
 | p15 | PR comment only. An unresolved introduced P2 stays in the PR. |
-| p16 | At most a PR comment. Exposure does not make P3 eligible for filing. |
+| p16 | At most a PR comment. The finding is a nit. |
 | p17 | Queue the finding under the existing failed-fix deferral rule. |
 | p18 | Leave a PR comment. The automatic blocking gate supplies no P2 fix approval. |
 | p19 | Keep the source comment and record the advisory finding in the final cycle report and dispositions. |
+| p20 | File a `[FIX]` issue with `review`, `p3`, and `someday`. |
+| p21 | File with `review`, `p1`, and `needs-decision`. State the choice in a `Needs decision:` body line. |
+| p22 | Leave a PR comment. The file queue has no `someday` label. |
+| p23 | Group the P1 issues under a typed parent. File the P3 issue standalone with `review`, `p3`, and `someday`. |
+| p24 | At most a PR comment. |

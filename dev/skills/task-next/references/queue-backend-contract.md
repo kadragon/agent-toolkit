@@ -102,7 +102,9 @@ For GitHub, the standing grant in `git-authorization.md` → *Queue writes* cove
 In a standalone run, pass `no-queue-write` if the user expressly forbade queue writes.
 Report created refs, incomplete relations and pending keys with their `pending_path`. Let
 `create` manage the failure-only store. An error or unsupported op is never an `edit_file` response.
-For GitHub, choose a title prefix and labels from *Triage validation* below. Convert commit tags
+For GitHub, start each issue title, including a parent's, with a prefix from *Triage validation*
+below. Assign exactly one priority label `p0`–`p3` per draft, defaulting to `p2` when no specific
+priority is established. Add source and parking labels where applicable. Convert commit tags
 such as `[DOCS]` and `[REFACTOR]` to the queue's `[DOC]` and `[DEBT]` respectively.
 
 Before persisting a security finding, read `describe` with `"verify_visibility": true`. On

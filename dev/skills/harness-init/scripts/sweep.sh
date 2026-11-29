@@ -204,7 +204,7 @@ def draft(finding):
         "key": "sweep:" + hashlib.sha256(finding.encode("utf-8")).hexdigest(),
         "title": (prefix + " " + summary)[:256],
         "body": finding,
-        "labels": ["security"] if security else [],
+        "labels": ["security", "p2"] if security else ["p2"],
         "refile_completed": True,
     }
 
