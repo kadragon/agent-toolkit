@@ -5353,6 +5353,90 @@ class LaunchQuotaTests(unittest.TestCase):
             "--git-limits", "not specified", *options, *first_message,
         ], env=self.env, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
 
+    def plan(self, tier, *options):
+        return subprocess.run([
+            sys.executable, "-I", str(SCRIPTS / "dispatch.py"), "route", "--tier", tier, *options,
+        ], env=self.env, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+
+    def assert_route(self, tier, cli, model, effort, *options):
+        result = self.plan(tier, *options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        route = json.loads(result.stdout)
+        self.assertEqual((route["cli"], route["model"], route["effort"]), (cli, model, effort))
+        self.assertEqual(route["launch_args"][:6], ["--cli", cli, "--model", model, "--effort", effort])
+        return route
+
+    def test_route_classification_and_effective_quota_bias(self):
+        for usage, tier, cli, model, effort, options in (
+            ((10, 10), "low", "codex", "luna", "high", ()),
+            ((10, 10), "low", "codex", "luna", "medium", ("--short-lookup",)),
+            ((10, 10), "mid", "codex", "sol", "medium", ()),
+            ((10, 10), "mid", "claude", "opus", "xhigh", ("--task-effort", "xhigh")),
+            ((10, 10), "top", "claude", "opus", "medium", ()),
+            ((10, 10), "top", "codex", "sol", "medium", ("--reserved-wave",)),
+            ((10, 10), "writing", "codex", "terra", "high", ("--task-effort", "high")),
+            ((80, 10), "top", "codex", "sol", "high", ("--task-effort", "high")),
+            ((10, 80), "low", "claude", "haiku", "low", ("--short-lookup",)),
+            ((10, 80), "mid", "claude", "sonnet", "medium", ()),
+            ((10, 80), "top", "claude", "opus", "high", ("--task-effort", "high")),
+            ((10, 80), "writing", "claude", "sonnet", "xhigh", ("--task-effort", "xhigh")),
+        ):
+            with self.subTest(usage=usage, tier=tier, options=options):
+                self.write_usage(*usage)
+                self.assert_route(tier, cli, model, effort, *options)
+
+    def test_route_carries_escalation_floor_to_later_phases(self):
+        self.write_usage(10, 80)
+        self.assert_route("low", "claude", "sonnet", "high", "--floor", "sol", "high")
+        self.assert_route("mid", "claude", "opus", "xhigh", "--floor", "sol", "xhigh")
+        self.assert_route("top", "claude", "opus", "medium", "--floor", "terra", "xhigh")
+        self.write_usage(10, 10)
+        self.assert_route("writing", "codex", "terra", "xhigh", "--floor", "terra", "xhigh")
+        self.write_usage(80, 10)
+        held = self.plan("mid", "--floor", "opus", "high")
+        self.assertIn("requires --bias-exception", held.stderr)
+        self.assert_route("mid", "claude", "opus", "high",
+                          "--floor", "opus", "high", "--bias-exception", "auth")
+
+    def test_route_expiring_pass_exceptions_also_apply_at_launch(self):
+        self.write_usage(80, 10)
+        options = ("--task-effort", "xhigh", "--bias-exception", "Security: audit")
+        self.assert_route("top", "claude", "opus", "xhigh", *options)
+        (self.codex / "reset-passes.json").write_text(
+            json.dumps([(self.now + dt.timedelta(hours=1)).isoformat()]), encoding="utf-8")
+        denied = self.plan("top", *options)
+        self.assertEqual(denied.returncode, 1)
+        self.assertIn("requires --bias-exception with one of: production DB, deploy", denied.stderr)
+
+        route = self.assert_route("top", "claude", "opus", "xhigh",
+                                  "--task-effort", "xhigh", "--bias-exception", "Production DB: dry run")
+        cli, model, effort = route["cli"], route["model"], route["effort"]
+        launch = self.preview(cli, model, *route["launch_args"][6:], effort=effort)
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        self.assertEqual(json.loads(launch.stdout)["bias_exception"], route["bias_exception"])
+
+    def test_route_overrides_apply_independently_with_critical_gate(self):
+        self.write_usage(10, 80)
+        route = self.assert_route("mid", "codex", "sol", "medium", "--cli", "codex")
+        self.assertEqual(route["launch_args"][6:], ["--user-pinned"])
+        self.assert_route("top", "claude", "claude-sonnet-4-6", "medium", "--model", "claude-sonnet-4-6")
+        self.assert_route("low", "claude", "haiku", "low", "--effort", "low")
+        self.write_usage(10, 90)
+        denied = self.plan("mid", "--cli", "codex")
+        self.assertEqual(denied.returncode, 1)
+        self.assertIn("codex quota is critical", denied.stderr)
+        route = self.assert_route("mid", "codex", "sol", "medium", "--cli", "codex", "--approve-critical")
+        self.assertEqual(route["launch_args"][6:], ["--user-pinned", "--approve-critical"])
+        for options, error in (
+            (("--model", "gpt-6-astra"), "dispatch never launches"),
+            (("--model", "luna", "--effort", "ultra"), "luna does not support ultra"),
+            (("--cli", "claude", "--model", "luna"), "belongs to codex"),
+        ):
+            with self.subTest(options=options):
+                rejected = self.plan("low", *options)
+                self.assertEqual(rejected.returncode, 1)
+                self.assertIn(error, rejected.stderr)
+
     def test_codex_bias_requires_a_named_exception_for_opus_and_refuses_lower_tiers(self):
         self.write_usage(80, 10)
         for model in ("haiku", "claude-sonnet-4-6", "default"):

@@ -3,6 +3,8 @@
   dispatch.py pick <repo path> [--tree] [--full-scan]
       Print task-next's candidate snapshot as JSON, using the bundled selector.
       Default: fast path. --full-scan uses the batch and unattended ordering.
+  dispatch.py route --tier TIER [--task-effort E] [options]
+      Print a quota-checked CLI, model and effort for the given classification.
   dispatch.py launch --cli claude|codex --model M --effort E --cwd PATH
                      --work-kind queue|new|standalone --request REQUEST --unit UNIT
                      [--git-limits LIMITS] [--git-grant-recorded | --no-git-writes]
@@ -63,6 +65,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import phase_timing  # noqa: E402
 import pinned_wave  # noqa: E402
+import routing  # noqa: E402
 import shared_codex  # noqa: E402
 
 CLAUDE_SETTINGS = {
@@ -1067,8 +1070,7 @@ def read_quota_snapshot():
     return snapshot
 
 
-def launch_quota(args, model, parent):
-    snapshot = read_quota_snapshot()
+def quota_audit(args, model, parent, snapshot):
     pinned = getattr(args, "user_pinned", False)
     approved = getattr(args, "approve_critical", False)
     reason = getattr(args, "bias_exception", None)
@@ -1124,6 +1126,41 @@ def launch_quota(args, model, parent):
     if category not in {item.casefold() for item in allowed}:
         raise SystemExit(f"quota bias {preferred} requires --bias-exception with one of: {', '.join(allowed)}")
     return audit
+
+
+def launch_quota(args, model, parent):
+    return quota_audit(args, model, parent, read_quota_snapshot())
+
+
+def route(args):
+    if args.floor:
+        model, effort = args.floor
+        if model not in routing.FAMILIES or effort not in routing.EFFORTS:
+            raise SystemExit("--floor requires a model family and a valid effort")
+        if model == "luna" and effort == "ultra":
+            raise SystemExit("luna does not support ultra effort")
+    if args.model:
+        refuse_banned_model(args.model)
+    if args.task_effort is None:
+        args.task_effort = "low" if args.short_lookup else "medium"
+    snapshot = read_quota_snapshot()
+    bias = snapshot["effective_bias"] if snapshot else "none"
+    reason = args.bias_exception
+    category = (reason or "").partition(":")[0].strip().casefold()
+    args.user_pinned = any((args.cli, args.model, args.effort))
+    args.cli, model, args.effort = routing.select(args, bias, category, SHARED_CACHE_HOLD)
+    parent = args.parent or os.environ.get("HC_TERMINAL_ID") or None
+    audit = quota_audit(args, model, parent, snapshot)
+    launch_args = ["--cli", args.cli, "--model", model, "--effort", args.effort]
+    if args.user_pinned:
+        launch_args.append("--user-pinned")
+    if reason is not None:
+        launch_args.extend(["--bias-exception", reason])
+    if args.approve_critical:
+        launch_args.append("--approve-critical")
+    if args.parent:
+        launch_args.extend(["--parent", args.parent])
+    print(json.dumps({"cli": args.cli, "model": model, "effort": args.effort, "launch_args": launch_args, **audit}))
 
 
 PIN_ERRORS = (pinned_wave.PinError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
@@ -2968,6 +3005,20 @@ def main(argv):
     pick_parser.add_argument("--full-scan", action="store_true")
     pick_parser.add_argument("--reservable", action="store_true", help="return exact candidates at a pinned base")
     pick_parser.set_defaults(func=pick)
+    route_parser = sub.add_parser("route", help="plan a dispatch launch from a task classification")
+    route_parser.add_argument("--tier", required=True, choices=routing.TIERS)
+    route_parser.add_argument("--task-effort", choices=("medium", "high", "xhigh"),
+                              help="effort justified by the task, before applying model minimums")
+    route_parser.add_argument("--short-lookup", action="store_true", help="allow lower defaults for a read-only lookup")
+    route_parser.add_argument("--floor", nargs=2, metavar=("MODEL", "EFFORT"), help="latest escalated pair")
+    route_parser.add_argument("--reserved-wave", action="store_true", help="route a reserved queue unit to Codex")
+    route_parser.add_argument("--cli", choices=("claude", "codex"), help="explicit user CLI choice")
+    route_parser.add_argument("--model", help="explicit user model choice")
+    route_parser.add_argument("--effort", choices=routing.EFFORTS, help="explicit user effort choice")
+    route_parser.add_argument("--bias-exception", help="routing exception category, optionally followed by ': detail'")
+    route_parser.add_argument("--approve-critical", action="store_true", help="the user explicitly approved critical quota")
+    route_parser.add_argument("--parent", help="home session address for a shared-cache exception")
+    route_parser.set_defaults(func=route)
     reserve_parser = sub.add_parser("reserve-wave", help="reserve the selected pinned queue units together")
     reserve_parser.add_argument("repo")
     reserve_parser.set_defaults(func=reserve_wave)
