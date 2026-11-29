@@ -94,8 +94,10 @@ UNSTABLE_FEATURES_PREFIX = re.compile(
     r"Under-development features are incomplete and may behave unpredictably\. "
     r"To suppress this warning, set `suppress_unstable_features_warning = true` in ")
 UNSTABLE_FEATURES_PATH = re.compile(r"(?:(?:[A-Za-z]:|~)?[/\\](?:[^`]*[/\\])? *)?config\.toml\.")
+WEEKLY_LIMIT_NOTICE = re.compile(
+    r"Heads up, you have less than [0-9]+% of your weekly limit left\. Run /status for a breakdown\.")
 WARNING_VIEW_TITLE = re.compile(r"Warnings · \d+ of \d+ · .+")
-STARTUP_WARNING_TITLE = re.compile(r"Warnings · ([1-9][0-9]*) of ([1-9][0-9]*) · Startup")
+STARTUP_WARNING_TITLE = re.compile(r"Warnings · ([1-9][0-9]*) of ([1-9][0-9]*) · (Startup|Warning)")
 WARNING_VIEW_FOOTER = re.compile(
     r"^k\skeep\s&\snext\s·\sesc\sdismiss\s&\sclose(?:\s·\s\S+\scopy)?(?:\s·\s\S+\swarning)?\Z",
     re.IGNORECASE | re.MULTILINE,
@@ -1713,7 +1715,11 @@ def startup_warning_page(text):
     if footer := WARNING_VIEW_FOOTER.search(body):
         body = body[:footer.start()].rstrip("\n")
     notice = body.replace("\n", " ")
-    if notice != HOOK_BYPASS_NOTICE:
+    page, count, kind = title.groups()
+    if kind == "Warning":
+        if not WEEKLY_LIMIT_NOTICE.fullmatch(notice):
+            return None
+    elif notice != HOOK_BYPASS_NOTICE:
         prefix = UNSTABLE_FEATURES_PREFIX.match(notice)
         if not prefix:
             return None
@@ -1721,8 +1727,7 @@ def startup_warning_page(text):
         if not UNSTABLE_FEATURES_PATH.fullmatch(config_path.replace("\n", "")):
             return None
         notice = prefix[0] + config_path
-    page, count = map(int, title.groups())
-    return page, count, notice
+    return int(page), int(count), notice
 
 
 def reconcile_startup_warning_page(current, previous):
