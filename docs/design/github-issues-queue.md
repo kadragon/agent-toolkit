@@ -139,8 +139,9 @@ section. Selection behavior on that backend is unchanged.
   one issue, no parent.
 - **Order.** Place `someday` candidates after the regular queue. In each partition, select
   `security` first, then `p0` through `p3`, then ascending issue number. Unlabelled priority reads
-  as `p2`. If an existing issue has multiple priorities, the most urgent wins. An eligible
-  child can raise its group's security or priority rank. A group goes to the tail when its
+  as `p2`. If an existing issue has multiple priorities, the most urgent wins. Group rank
+  uses eligible children's priorities and any explicit security or priority on the parent.
+  A group goes to the tail when its
   parent or every eligible child is labelled `someday`. A `someday` child cannot promote a
   group in the regular queue. Ties use the parent's number. The fast path returns up to
   three from this order and the full scan returns all. The file queue retains its existing
@@ -174,12 +175,13 @@ section. Selection behavior on that backend is unchanged.
 ### Writers and authority
 
 - **Validation.** GitHub `create` validates the entire batch before writing. Each draft
-  needs a supported title prefix and may carry one priority label plus `review`,
+  needs a supported title prefix, normalized to uppercase, and may carry one priority label plus `review`,
   `security`, `needs-decision`, `deferred`, or `someday`. `review-followup` normalizes
   to `review`, while `pre-existing` and `harness` remain accepted as informational labels.
   The backend applies `task-queue` after relations are ready. It bootstraps missing
-  priority and decision labels with metadata on first use. Imports from the file queue
-  and replay of pending drafts retain their original titles and labels.
+  priority and decision labels with metadata on first use. Legacy Sweep requests are
+  recognized by their content hash key and receive a valid prefix. Imports from the file
+  queue and replay of pending drafts retain their original titles and labels.
 
 - Writers call `create`; on `edit_file` they follow the existing backlog templates. Affected:
   `task-tickets`, `task-review-cycle` (*Recording out-of-scope and non-blocking findings*: a

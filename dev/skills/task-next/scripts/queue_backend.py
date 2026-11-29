@@ -692,7 +692,10 @@ def _candidate_order(number: int, labels: set[str],
     active_children = [child for child in children if "someday" not in child]
     someday = "someday" in labels or bool(children and not active_children)
     ranked_children = children if someday else active_children
-    rank = min(_triage_rank(member) for member in (labels, *ranked_children))
+    members = ranked_children
+    if not members or "security" in labels or not labels.isdisjoint(PRIORITIES):
+        members = [labels, *ranked_children]
+    rank = min(_triage_rank(member) for member in members)
     return someday, *rank, number
 
 
@@ -1177,6 +1180,20 @@ def key_index(runner, owner: str, name: str, items: list[dict]) -> dict[str, dic
     return index
 
 
+def _triage_title(key: str, title: str, body: str, labels: list[str], refile: bool) -> str:
+    if (refile and key.startswith("sweep:") and title == body[:256]
+            and key == "sweep:" + hashlib.sha256(body.encode("utf-8")).hexdigest()):
+        prefix = "[FIX]" if "security" in labels else "[HARNESS]"
+        summary = re.sub(r"^\[(?:harness|security)\]:?\s*", "", title, flags=re.IGNORECASE)
+        return (f"{prefix} {summary}")[:256]
+    title = title.strip()
+    tag = _TAG_RE.match(title)
+    if not tag or tag[1].upper() not in TRIAGE_TYPES:
+        raise QueueError(f"item {key!r}: title must start with one of "
+                         + ", ".join(f"[{name}]" for name in sorted(TRIAGE_TYPES)))
+    return f"[{tag[1].upper()}]{title[tag.end():]}"
+
+
 def _validate_items(items: object, *, validate_triage: bool = True) -> list[dict]:
     """Shape checks that need no gh, so a draft that can never be filed is refused, not stored."""
     if not isinstance(items, list) or not items:
@@ -1202,17 +1219,17 @@ def _validate_items(items: object, *, validate_triage: bool = True) -> list[dict
         parent = item.get("parent_key")
         if not (isinstance(labels, list) and all(isinstance(x, str) and x for x in labels)):
             raise QueueError(f"item {key!r}: labels must be a list of names")
+        refile = item.get("refile_completed", False)
+        if not isinstance(refile, bool):
+            raise QueueError(f"item {key!r}: refile_completed must be a boolean")
         if validate_triage:
-            tag = _TAG_RE.match(title)
-            if not tag or tag[1] not in TRIAGE_TYPES:
-                raise QueueError(f"item {key!r}: title must start with one of "
-                                 + ", ".join(f"[{name}]" for name in sorted(TRIAGE_TYPES)))
             labels = list(dict.fromkeys("review" if label.casefold() == "review-followup" else label.casefold()
                                         for label in labels))
             if unknown := set(labels) - TRIAGE_LABELS:
                 raise QueueError(f"item {key!r}: unsupported labels: {', '.join(sorted(unknown))}")
             if len(PRIORITIES.keys() & set(labels)) > 1:
                 raise QueueError(f"item {key!r}: specify at most one priority label (p0–p3)")
+            title = _triage_title(key, title, body or "", labels, refile)
         if not (isinstance(blocked, list) and all(isinstance(x, str) and x for x in blocked)):
             raise QueueError(f"item {key!r}: blocked_by must be a list of keys or refs")
         if parent is not None and not (isinstance(parent, str) and parent):
@@ -1224,9 +1241,6 @@ def _validate_items(items: object, *, validate_triage: bool = True) -> list[dict
                 raise QueueError(f"invalid GitHub alert key {key!r}")
             if parent or blocked or "security" not in labels:
                 raise QueueError(f"alert {key!r} needs the security label and no queue relations")
-        refile = item.get("refile_completed", False)
-        if not isinstance(refile, bool):
-            raise QueueError(f"item {key!r}: refile_completed must be a boolean")
         draft = {"key": key, "title": title, "body": body or "", "labels": labels,
                  "parent_key": parent, "blocked_by": blocked}
         if refile:
@@ -2710,7 +2724,7 @@ def run_github_tests(tmp: str, git, write) -> None:
         _fx_issue(48, "Security child", labels=(QUEUE_LABEL, "security", "p0"), parent=("owner/repo", 47)),
         _fx_issue(49, "Tail group", subs=((50, "OPEN", "owner/repo", "Someday child"),)),
         _fx_issue(50, "Someday child", labels=(QUEUE_LABEL, "someday", "p0"), parent=("owner/repo", 49)),
-        _fx_issue(51, "Mixed group", labels=(QUEUE_LABEL, "p3"),
+        _fx_issue(51, "Mixed group",
                   subs=((52, "OPEN", "owner/repo", "Regular child"), (53, "OPEN", "owner/repo", "Tail child"))),
         _fx_issue(52, "Regular child", labels=(QUEUE_LABEL, "p3"), parent=("owner/repo", 51)),
         _fx_issue(53, "Tail child", labels=(QUEUE_LABEL, "someday", "security", "p0"), parent=("owner/repo", 51)),
@@ -3167,6 +3181,7 @@ def run_github_write_tests(tmp: str, git) -> None:
     for bad_fields, message in (
         ({"title": "[DOCS] Invalid"}, "title must start with"),
         ({"title": "Missing prefix"}, "title must start with"),
+        ({"key": "sweep:fake", "title": "Missing prefix", "refile_completed": True}, "title must start with"),
         ({"labels": ["p0", "P3"]}, "at most one priority label"),
         ({"labels": ["arbitrary-label"]}, "unsupported labels"),
         ({"labels": [QUEUE_LABEL]}, "unsupported labels"),
@@ -3194,6 +3209,22 @@ def run_github_write_tests(tmp: str, git) -> None:
         _assert(any(a.startswith("description=") and len(a) > len("description=") for a in call)
                 and any(re.fullmatch(r"color=[0-9A-F]{6}", a) for a in call),
                 f"bootstrap sends a description and color when creating {label}")
+
+    gh = _FakeGitHub(private=True)
+    installed_sweep = [
+        {"key": "sweep:" + hashlib.sha256(body.encode("utf-8")).hexdigest(), "title": body[:256], "body": body,
+         "labels": labels, "refile_completed": True}
+        for body, labels in (
+            ("[harness] Missing key doc", []), ("[SECURITY]: Review alert", ["security"]),
+            ("[lint] Adapted check found an issue", []),
+        )
+    ]
+    _, out = handle("create", dict(req, items=[dict(valid, title=" [doc] Canonical"), *installed_sweep]),
+                     {ENV_VAR: "github"}, gh)
+    _assert(len(out["created"]) == 4 and [issue["title"] for issue in gh.issues.values()] ==
+            ["[DOC] Canonical", "[HARNESS] Missing key doc", "[FIX] Review alert",
+             "[HARNESS] [lint] Adapted check found an issue"],
+            "create canonicalizes known type case and supports unmodified installed Sweep writers")
 
     gh = _FakeGitHub()
     legacy = {"key": "legacy-draft", "title": "Old draft without a prefix", "body": "", "labels": ["custom"],

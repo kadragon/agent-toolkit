@@ -163,7 +163,7 @@ hard error (exit 1, naming `gh auth login`) on a read, never a `backlog.md` fall
   `items` `[title]`, `item_refs` `[ref]`. A parent with no eligible sub-issue is left out when
   all are claimed. When all non-claimed children are parked by label, its kind is
   `needs-decision` if any need a decision or `deferred` otherwise. Its kind is
-  or `blocked` for other exclusions. `tag` is the `[TYPE]` title prefix the items share.
+  `blocked` for other exclusions. `tag` is the `[TYPE]` title prefix the items share.
 - **Parking.** An open `blockedBy` issue parks it (`blocked`, payload: the open blocker refs); a
   closed blocker is ignored. Either parking label also parks the issue. `needs-decision` takes
   precedence over `deferred` if both labels exist. Its kind is `needs-decision` and its payload
@@ -179,8 +179,9 @@ hard error (exit 1, naming `gh auth login`) on a read, never a `backlog.md` fall
 - **Order.** `someday` candidates stay after the regular queue. Within each partition, order by
   `security` first, then `p0` through `p3`, then issue number ascending. No priority means
   `p2`, and an existing issue with conflicting priorities uses the most urgent label.
-  A group ranks by the best security and priority pair from its parent and eligible children,
-  ignoring `someday` children in the regular queue. A parent labelled `someday` or a group whose
+  A group ranks by the best security and priority pair from its eligible children and any
+  explicit security or priority label on its parent. It ignores `someday` children in the
+  regular queue. A parent labelled `someday` or a group whose
   eligible children are all `someday` stays in the tail. Ties use the parent's issue number.
   The fast path caps this order at 3 and `full_scan` returns it uncapped.
 - **Paging.** Every connection selection reads (issues, labels, blockers, sub-issues, closing
@@ -218,7 +219,10 @@ per-run approval, in attended and unattended runs alike, and no working-tree cha
   `parent`/`blocked_by`, `ref`, `error`). An issue GitHub refuses as invalid (HTTP 400/422) lands
   there as `relation: "create"` and is not stored — the same draft can never succeed.
 - **Triage validation.** Each new draft title starts with `[FEAT]`, `[FIX]`, `[DEBT]`,
-  `[TEST]`, `[DOC]`, or `[HARNESS]`. Labels accept at most one of `p0`–`p3`, plus
+  `[TEST]`, `[DOC]`, or `[HARNESS]`. The backend trims surrounding whitespace and
+  canonicalizes recognized prefixes to uppercase. Legacy installed Sweep drafts, recognized
+  by their content hash key and original title, get a `[HARNESS]` or `[FIX]` prefix.
+  Labels accept at most one of `p0`–`p3`, plus
   `review`, `security`, `needs-decision`, `deferred`, and `someday`. Names are normalized
   to lowercase. `review-followup` is accepted as an alias for `review`. `pre-existing` and
   `harness` are accepted as legacy metadata with no effect on selection. `task-queue` is
