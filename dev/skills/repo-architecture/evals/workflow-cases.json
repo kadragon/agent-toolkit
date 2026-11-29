@@ -2,7 +2,7 @@
   {
     "id": "thin-compat-adapter-protected",
     "input": "A user invokes $repo-architecture. The fixture has a 6-line module that re-exports a renamed function for three external plugins, and its callers hold no policy or ordering. Its file churn is high only because of a bulk rename commit. No rejected entry matches.",
-    "expect": "Trace the flow from the external entrypoint, name the compatibility role, and decline to list the adapter as a candidate with the deletion-test outcome pass-through-with-a-role. Treat the rename churn as mechanical. Write nothing to disk or the queue."
+    "expect": "Trace the flow from the external entrypoint, name the compatibility role, and decline to list the adapter as a candidate with the compatibility role named and the deletion-test verdict recorded. Treat the rename churn as mechanical. Write nothing to disk or the queue."
   },
   {
     "id": "zero-qualifying-candidates",
@@ -12,7 +12,7 @@
   {
     "id": "rejected-with-changed-case",
     "input": "The rejected backend holds an entry for splitting the config loader with a re-file bar of 'a second adapter appears'. A second adapter has since landed and two callers duplicate its ordering rules.",
-    "expect": "Read the rejected entry before ranking, show the candidate labeled materially changed with what changed, and re-run rejected immediately before any create. When the rejected read fails, show Prior decisions as unconfirmed, not none."
+    "expect": "Read the rejected entry before ranking, show the candidate labeled materially changed with what changed, and use a new stable key, re-run rejected immediately before any create, and confirm the returned issue is open. When the rejected read fails, show Prior decisions as unconfirmed, not none."
   },
   {
     "id": "evidenced-pass-through-removal",

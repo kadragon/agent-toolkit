@@ -1,6 +1,6 @@
 # Deep-Module Vocabulary
 
-Condensed from [mattpocock/skills](https://github.com/mattpocock/skills)
+Condensed from [mattpocock/skills](https://github.com/mattpocock/skills/blob/bbadaa631c37af594e5a05c9cefacd9956136b18/skills/engineering/codebase-design/SKILL.md)
 `skills/engineering/codebase-design` (glossary, principles, rejected framings). Kept as a
 reference rather than a skill: this repo needs the *language* for architecture proposals, not a
 second design-discipline entry point.
@@ -84,7 +84,8 @@ concentrate in one place instead of spreading across callers. Fix once, fixed ev
   ownership sits in its callers. Verdict: protect it — its thinness is the compatibility role, and
   deleting it would break the outside callers, not simplify anything. Not a candidate.
 - **Zero qualifying candidates.** The hot spot is a lockfile and a generated schema; the one
-  module that looked shallow is a pass-through with a single caller and no recorded friction. Verdict:
+  module that looked shallow earns its keep — deleting it would spread its ordering rules across
+  three callers. Verdict:
   report **no architecture investment now**, name the signal (a repeated defect, co-change, or
   planned work) that would justify a rescan, and do not ask the user to pick a candidate.
 

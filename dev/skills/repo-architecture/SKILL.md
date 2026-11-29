@@ -46,7 +46,8 @@ parts of the codebase that keep changing for a reason that is not mechanical.
   mechanical changes — lockfiles, generated files, version bumps, renames, formatting, bulk
   migrations — from real ones by reading the commits, not by filename patterns. Change counts
   are one input, never the ranking. Scattered changes with no clear hot spot, or a hot spot that
-  was a one-off migration, say so and widen only as far as needed.
+  was a one-off migration, say so and widen only as far as needed. With no signal at all (a
+  fresh repo), start the traces from the main entrypoints rather than scanning by size.
 
 Before you show or rank anything, read what the repo already decided:
 
@@ -102,7 +103,8 @@ recommendation order. Nothing is written to disk in this step.
 **Files:** <modules involved, with concrete paths and symbols>
 **Flow:** <the entrypoint-to-outcome trace and what the callers carry: policy, order, ownership>
 **Friction:** <what the current shape costs, concretely>
-**Deepening:** <what changes — which interface shrinks, where the seam moves; no signatures>
+**Deepening:** <what changes — which interface shrinks, where the seam moves; no signatures.
+For a pass-through removal: **Removal:** the module to remove and where its callers go>
 **Payoff:** <in terms of leverage, locality, and which tests become possible>
 **Deletion test:** <pass-through | earns its keep | consolidates — and why>
 **Counterevidence:** <the strongest reason not to do it: independent change axes, a thin-edge
@@ -114,7 +116,9 @@ role, compatibility, a prior decision>
 Rank by evidence, not by size or churn. Strength is earned from evidence, not a count: **Strong** needs the
 trace, an observable caller burden (one important entrypoint can carry it), a deletion-test
 verdict that holds when re-argued from the call sites, counterevidence that does not win, and a
-first verification that can hold the behavior. Anything weaker is **Worth exploring** or
+first verification that can hold the behavior. A removal candidate has no caller burden to
+show; it reaches **Strong** on a verified no-role trace (no outside importer, runtime
+registration, or wiring role) plus that first verification. Anything weaker is **Worth exploring** or
 **Speculative**; never upgrade.
 
 Close with a **Top recommendation** line: which one you would take first, and why. When nothing
@@ -132,6 +136,8 @@ seam, which tests survive the move.
 
 Two things to settle before queuing, because they decide the ticket's size:
 
+- **For a removal:** ask what behavior must survive and which test holds it, not the shape of
+  a deepened module.
 - **Does the seam already vary?** One adapter is a hypothetical seam. If nothing varies across
   it yet, the honest candidate is smaller than it looked.
 - **Is any existing behavior changing?** A pure restructure uses `[DEBT]` for a GitHub queue issue
@@ -145,7 +151,9 @@ candidate to `queue_backend.py create` (bundled with `dev:task-next`). Follow
 `../task-next/references/queue-backend-contract.md` → *Filing findings*. On GitHub, file it
 under the standing grant, with a stable key for the candidate, the agreed scope and acceptance
 criterion, the observable behavior to preserve with its first verification, and the vocabulary
-term for what gets deepened. Report the issue ref.
+term for what gets deepened (a removal names the module removed instead). A candidate
+re-offered after a rejection gets a new stable key that reflects what changed, and the
+returned issue must be open before you report it filed. Report the issue ref.
 
 On `edit_file`, append the accepted candidate to `backlog.md` as a normal item — scope, the acceptance
 criterion in one line, the behavior to preserve with its first verification, and the vocabulary
