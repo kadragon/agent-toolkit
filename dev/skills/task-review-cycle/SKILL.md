@@ -3,7 +3,7 @@ name: task-review-cycle
 description: >-
   Internal review-cycle primitive for `task-review`. Not a standalone entry
   point — do not invoke without an explicit caller argument.
-version: 1.27.0
+version: 1.28.0
 ---
 # Dev Review Cycle
 Review workflow adapted from [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (2026-10-15).
@@ -139,8 +139,8 @@ Disclose self-grading and satisfy required independence with an allowed reviewer
 **Panel** — launch per `references/review-sources.md` one turn before the reviewer call.
 **Never wait on or stop** panel runs. Reclaim per `references/late-source-reclaim.md`.
 
-**Advisory comments** — run `references/review-sources.md` → *Advisory comments pass* once
-per cycle. A skipped or empty pass leaves the blocking verdict unchanged.
+**Advisory comments** — follow `references/review-sources.md` → *Advisory comments pass*
+once per cycle, including the prose-only skip. The pass leaves the blocking verdict unchanged.
 
 ## Step 3: Consolidate and confirm
 Follow `references/consolidation-guide.md` for findings, advisory results, and dispatch verdicts.
