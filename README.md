@@ -116,7 +116,8 @@ Via `~/.claude/settings.json`:
 
 Codex loads skills from `~/.agents/skills/<name>`. Link them from a local checkout under bare
 names (`$task-next`, `$dispatch`). Keep the checkout on the default branch, and rerun the loop
-after a `git pull` that adds or renames a skill (remove any dangling link):
+after a `git pull` that adds or renames a skill (remove any dangling link). Move a copied skill
+directory of the same name out of `~/.agents/skills` first: `ln -sfn` would nest the link inside it.
 
 ```bash
 git clone https://github.com/kadragon/agent-toolkit.git
@@ -126,14 +127,15 @@ for dir in "$PWD"/agent-toolkit/dev/skills/*/ "$PWD"/agent-toolkit/prod/skills/*
 done
 ```
 
-Register the three `guard` hooks (`guard/hooks.json`) in your Codex hooks configuration and review
-them once with `/hooks`. In each command, replace `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:?…}}` with the
-checkout's absolute `guard/` path: a variable set in one terminal does not reach Codex sessions started
-elsewhere.
+Register the three `guard` hooks (`guard/hooks.json`) in your Codex hooks configuration. In each
+command, replace `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:?…}}` (and `$env:PLUGIN_ROOT` in each
+`commandWindows`) with the checkout's absolute `guard/` path: a variable set in one terminal does not
+reach Codex sessions started elsewhere.
 
-Coming from `codex plugin add`? After a new Codex session shows the hooks running, remove
-`dev@kadragon`, `prod@kadragon` and `guard@kadragon` with `codex plugin remove <name>` so the plugin
-copy does not duplicate the links.
+Coming from `codex plugin add`? Disable `guard@kadragon` first, start a new Codex session, and
+confirm in `/hooks` that all three hooks show your checkout path. Then remove `dev@kadragon`,
+`prod@kadragon` and `guard@kadragon` with `codex plugin remove <name>` so the plugin copy does not
+duplicate the links.
 
 Install only ✅/⚠️ skills from the tables above.
 
