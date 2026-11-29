@@ -8,7 +8,7 @@ files plus one unchanged caller the repo must also carry. Every fixture yields a
 `security-path` reason from `../../scripts/risk_floor.py`, matching the
 `EFFORT="high"` rule in `../../references/risk-routing.md`.
 
-| Fixture | File (trips `SECURITY_HIT` via) | Planted bug |
+| Fixture | File (matching security pattern) | Planted bug |
 |---|---|---|
 | `f1-auth.patch` | `auth/middleware.py` (`auth`) | `?debug=true` skips token check, grants admin |
 | `f2-secret.patch` | `secret_store.py` (`secret`) | `except` handler logs `SECRET_KEY` in plaintext |

@@ -6,9 +6,10 @@ judgment table that may only escalate above it. The reviewer count follows the p
 Evaluate on every run, including explicit path flags.
 
 **Floor** — run this block for the committed candidate in Step 1 and again after repairs.
-For the Step 6 lite recheck, fetch the base and use the same block with its fetched commit.
+For the Step 6 lite recheck, update the base's remote-tracking ref:
+`git fetch --no-write-fetch-head origin "refs/heads/$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH"`.
 
-Set `RISK_BASE` to the base branch from Setup or the fetched base commit in Step 6.
+Set `RISK_BASE` to the base branch from Setup or its remote-tracking ref in Step 6.
 For a dispatched run, set `DISPATCH_RUN` to the absolute
 `run.json` path beside the assigned `result.json`, including when the receipt is missing. Use
 an empty string for other runs. Set `ROUTE_FLAGS` from these inputs:
@@ -23,14 +24,14 @@ an empty string for other runs. Set `ROUTE_FLAGS` from these inputs:
 
 ```bash
 SKILL_DIR="<absolute parent directory of the loaded SKILL.md>"
-RISK_BASE="<base branch from Setup or fetched base commit>"
+RISK_BASE="<base branch from Setup or refreshed base ref>"
 DISPATCH_RUN="<assigned absolute run.json path, or empty for a non-dispatched run>"
 ROUTE_FLAGS=()  # populate from the table above
-RISK_FLOOR=$(python3 "$SKILL_DIR/scripts/risk_floor.py" --base "$RISK_BASE" \
-  --dispatch-run "$DISPATCH_RUN" "${ROUTE_FLAGS[@]}") || exit 1
+python3 "$SKILL_DIR/scripts/risk_floor.py" --base "$RISK_BASE" \
+  --dispatch-run "$DISPATCH_RUN" "${ROUTE_FLAGS[@]}" || exit 1
 ```
 
-Read the JSON for its candidate `head`, `route`, `reasons` (stable reason codes and a
+Read the JSON for the `base` and `head` SHAs, `route`, `reasons` (stable reason codes and a
 representative path when applicable), `ci_required`, and `claude_effort`. Stop on a failed
 check and resolve the reported error before routing.
 

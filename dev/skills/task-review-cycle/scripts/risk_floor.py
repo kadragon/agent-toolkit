@@ -107,6 +107,7 @@ def classify(args):
     if args.no_hub:
         route = "local"
     return {
+        "base": base,
         "head": head,
         "route": route,
         "reasons": [{"code": code, **detail} for code, detail in reasons.items()],

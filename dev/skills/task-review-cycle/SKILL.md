@@ -24,7 +24,7 @@ Missing legacy authority denies affected actions; flags never expand approval.
 - `--lite` / `--pr` — request a path within authority and mandatory CI/risk gates.
 - `--panel` — force the panel (`references/risk-routing.md` → *Panel*).
 
-**Sprint Contract.** Recover the archived original and evidence before writes:
+**Sprint Contract.** Recover the archive and evidence before writes:
 
 ```bash
 STATE="<absolute parent directory of the loaded SKILL.md>/../task-next/scripts/cycle_state.py"
@@ -32,7 +32,7 @@ STATE="<absolute parent directory of the loaded SKILL.md>/../task-next/scripts/c
 python3 "$STATE" inspect
 ```
 
-Recover a missing implementation contract first. Only standalone `task-review` without a contract
+Recover missing implementation contracts. Only standalone `task-review` without a contract
 can grade the diff alone; archive verified authority and disclose the limit. Preserve the archive
 through merge. For check reuse, see the shared cycle's *Validation evidence*.
 
@@ -85,13 +85,10 @@ fi
 `unstaged_left` lists dirt left out (in scope → stage, re-run). Non-zero exit → HEAD rejected;
 `guard_skipped: true` → report.
 
-**Route by risk** — run `references/risk-routing.md` → *Floor* on every candidate, including
-explicit path requests. Apply judgment only when the floor is `lite-eligible`. Announce the
-path, reasons, mandatory checks, and panel on/off in one line.
-
-Lite requires `cycle_state.py authorize --action base-merge` and `--action base-push`; both must pass.
-Pass `--hub-required` when either fails and hub is allowed. PR-only routes hub and no-push stays local.
-Unknown commit authority stops before Step 1 with work/evidence preserved (`git-authorization.md`).
+**Route by risk** — check lite's Git authority first using `cycle_state.py authorize --action base-merge`
+and `--action base-push`; both must pass. Pass `--hub-required` when either fails and hub is allowed.
+Run `references/risk-routing.md` → *Floor* for every candidate and explicit request. Apply judgment
+when the route is `lite-eligible`. Announce path, reasons, required checks, and panel on/off.
 Hub path — push and open the PR before any review:
 
 ```bash
@@ -135,8 +132,6 @@ bash "$SKILL_DIR/scripts/claude-review.sh" "${BASE_BRANCH}" "${EFFORT}" "${CONTR
   || echo '{"code_review_slot":"inner-run-unavailable","detail":"claude-review.sh exited non-zero"}'
 ```
 
-The read-only pass returns code and contract findings, grading execution criteria from supplied evidence.
-
 `CLAUDE_CLI_AVAILABLE` `false`, a `code_review_slot` sentinel, or timeout → record `Reviewers Skipped: <reason>`.
 Use the permitted lite fallback or grade the contract inline. Apply the same review scope.
 Disclose self-grading and satisfy required independence with an allowed reviewer.
@@ -154,8 +149,8 @@ Follow `references/consolidation-guide.md` for findings, advisory results, and d
 
 1. Apply the approved findings and run targeted checks on the changed code. Follow
    `references/consolidation-guide.md` → *Fix rounds and re-review* for the one general
-   re-review cap and focused contract/security confirmation. Before reviewing a repair, commit
-   it in Step 5 and re-run the floor for that head.
+   re-review cap and focused confirmation. Commit the repair locally in Step 5 and refresh
+   the floor for that candidate before any further review.
 2. A fix newly touched another plugin or skill `SKILL.md` → follow the shared cycle's *Version bump*.
 3. **Retrospect (signal-gated).** A user correction, recurring gotcha, or reusable workflow this
    cycle → call the Skill tool with "dev:harness-capture" now. Review has already run, so it
@@ -170,14 +165,12 @@ COMMIT_MESSAGE=$(cat <<'COMMIT_MSG'
 <[TYPE] message from Step 1, closing lines kept, its Verification: section rebuilt from current targeted evidence>
 COMMIT_MSG
 )
-# lite or --no-hub:
 bash "$SKILL_DIR/scripts/commit-and-push.sh" --no-push --files "${FILES_TO_STAGE}" --message "${COMMIT_MESSAGE}"
-# hub:
-bash "$SKILL_DIR/scripts/commit-and-push.sh" --files "${FILES_TO_STAGE}" --message "${COMMIT_MESSAGE}"
 ```
 
-Skip the commit if Step 4 made no changes. GitHub: authorize `pr-write`, then update PR metadata
-with `gh pr edit`, keeping every closing line.
+When a hub repair passes the applicable review gate, publish it with the same helper and
+`--no-commit --message "${COMMIT_MESSAGE}"`. Authorize `pr-write` before updating PR metadata
+with `gh pr edit`, keeping every closing line. Skip Step 5 when there is no repair.
 
 ## Step 6: Merge
 
@@ -186,34 +179,41 @@ with `gh pr edit`, keeping every closing line.
 pre-merge stops finish CI and preserve the archive. Use the guide's *Dispatch pre-merge report*
 for every dispatched PR, whichever CLI runs it. Other PR-only runs report ready after final verification.
 
-**Lite path** — fetch the current base with `git fetch origin "$BASE_BRANCH"`, capture its
-`FETCH_HEAD` commit SHA, and re-run `references/risk-routing.md` → *Floor* on that base.
-A `hub` result or fetched base outside the reviewed HEAD's history → Step 1's hub block, then
-launch unused hub sources once and follow Steps 3–5 under the existing cap. Follow the local-only
-stop if the result is `local`. With `lite-eligible` and the base in the reviewed HEAD's history,
-apply *Final verification* without panel reclaim before the local merge and push:
+**Lite path** — refresh the base ref and re-run `references/risk-routing.md` → *Floor*.
+A `local` result takes the local stop. A `hub` result or a non-ancestor base takes the hub path:
+open the PR, launch unused sources once, and follow Steps 3–5 under the existing cap. Otherwise
+apply *Final verification* without panel reclaim before the local merge:
 
 ```bash
 FEATURE_BRANCH="<from Setup>"
 BASE_BRANCH="<from Setup>"
+FLOOR_BASE="<base SHA from the lite floor result>"
+FLOOR_HEAD="<head SHA from the lite floor result>"
+REVIEWED_HEAD="<verified candidate SHA covering the review and final checks>"
 STATE="<absolute task-next skill directory>/scripts/cycle_state.py"
 MERGE_MESSAGE=$(cat <<'MERGE_MSG'
 <merge title and final Verification: commands and exit codes>
 MERGE_MSG
 )
-[[ -n "$MERGE_MESSAGE" ]] || exit 1
+[[ -n "$MERGE_MESSAGE" && "$FLOOR_HEAD" == "$REVIEWED_HEAD" ]] || exit 1
 python3 "$STATE" authorize --branch "$FEATURE_BRANCH" --action base-merge || exit 1
 python3 "$STATE" authorize --branch "$FEATURE_BRANCH" --action base-push || exit 1
-git checkout "$BASE_BRANCH" && git pull --ff-only origin "$BASE_BRANCH" || { git checkout "$FEATURE_BRANCH"; exit 1; }
-git merge-base --is-ancestor HEAD "$FEATURE_BRANCH" || { git checkout "$FEATURE_BRANCH"; exit 1; }
-git merge --no-ff "$FEATURE_BRANCH" -m "$MERGE_MESSAGE" || { git merge --abort; git checkout "$FEATURE_BRANCH"; exit 1; }
+BASE_REF="refs/remotes/origin/$BASE_BRANCH"
+git fetch --no-write-fetch-head origin "refs/heads/$BASE_BRANCH:$BASE_REF" || exit 1
+LATEST_BASE=$(git rev-parse --verify "$BASE_REF^{commit}") || exit 1
+LATEST_FEATURE=$(git rev-parse --verify "refs/heads/$FEATURE_BRANCH^{commit}") || exit 1
+[[ "$LATEST_BASE" == "$FLOOR_BASE" && "$LATEST_FEATURE" == "$REVIEWED_HEAD" ]] || exit 1
+git merge-base --is-ancestor "$FLOOR_BASE" "$REVIEWED_HEAD" || exit 1
+git checkout "$BASE_BRANCH" && git merge --ff-only "$FLOOR_BASE" || { git checkout "$FEATURE_BRANCH"; exit 1; }
+MERGE_BASE=$(git rev-parse --verify HEAD) || exit 1
+[[ "$MERGE_BASE" == "$FLOOR_BASE" ]] || { git checkout "$FEATURE_BRANCH"; exit 1; }
+git merge --no-ff "$REVIEWED_HEAD" -m "$MERGE_MESSAGE" || { git merge --abort; git checkout "$FEATURE_BRANCH"; exit 1; }
 python3 "$STATE" authorize --branch "$FEATURE_BRANCH" --action base-push || exit 1
 git push origin "$BASE_BRANCH" && git branch -d "$FEATURE_BRANCH"
 ```
 
-An ancestry check failure resumes on the hub route above. Other failures end the block.
-Push rejected → keep the local merge and feature branch,
-never reset hard; recover within established authority. Lite is done only once the base push lands.
+On a changed SHA, re-run the floor and final verification. An ancestry failure takes the hub
+route. A rejected push preserves the local merge and feature branch for recovery. Confirm the push.
 
 **Retire the archive only after confirming merge on either path**, including a user-run merge:
 `python3 "<SKILL_DIR>/../task-next/scripts/cycle_state.py" retire --branch "<FEATURE_BRANCH>"`.
