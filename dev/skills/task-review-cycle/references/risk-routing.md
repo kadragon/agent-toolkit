@@ -9,7 +9,10 @@ Evaluate on every run, including explicit path flags.
 For the Step 6 lite recheck, update the base's remote-tracking ref:
 `git fetch --no-write-fetch-head origin "refs/heads/$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH"`.
 
-Set `RISK_BASE` to the base branch from Setup or its remote-tracking ref in Step 6.
+Set `RISK_BASE` to the base branch from Setup or its remote-tracking ref in Step 6. After opening a
+`risk-based` GitHub dispatch PR, confirm `baseRefOid` and `headRefOid` with `gh pr view` and
+re-run the floor using that base SHA before launching reviewers. If the PR comparison is
+unavailable, keep the base from Setup and require the panel.
 For a dispatched run, set `DISPATCH_RUN` to the absolute
 `run.json` path beside the assigned `result.json`, including when the receipt is missing. Use
 an empty string for other runs. Set `ROUTE_FLAGS` from these inputs:
@@ -32,7 +35,7 @@ python3 "$SKILL_DIR/scripts/risk_floor.py" --base "$RISK_BASE" \
 ```
 
 Read the JSON for the `base` and `head` SHAs, `route`, `reasons` (stable reason codes and a
-representative path when applicable), `ci_required`, and `claude_effort`. Stop on a failed
+representative path when applicable), `ci_required`, `panel_required`, and `claude_effort`. Stop on a failed
 check and resolve the reported error before routing.
 
 | Route | Action |
@@ -41,7 +44,8 @@ check and resolve the reported error before routing.
 | `hub` | Hub review with CI. Report the reason codes, even when lite was requested. |
 | `lite-eligible` | Apply judgment and the existing Git authorization checks before selecting lite. |
 
-Security paths, binary changes, mode changes, renames, shipped scripts, linked worktrees and
+Security and operational paths (deployment, migrations, production databases and cache integrity),
+binary changes, mode changes, renames, shipped scripts, linked worktrees and
 three-source dispatch receipts force hub when remote Git authority permits it. An assigned
 receipt path whose file is missing retains the three-source default. A security path also sets
 `claude_effort` to `high`. A shipped script gets panel review for quoting, shell expansion
@@ -60,16 +64,20 @@ it chooses neither a route nor a reviewer count alone.
 | Large but mechanical/documentary diff | Judge review surface; size alone picks no route |
 
 `--no-hub` remains local-only and stops before merge; report required remote checks as pending.
-Unknown risk defaults to hub. Dispatched Codex task cycles use the hub panel unless `--no-hub`
-keeps the cycle local.
+Unknown risk defaults to hub with the panel. For a `risk-based` receipt, assess behavioral
+risk even if `panel_required` is false. Use the panel if a diff changes sensitive behavior
+that path-based checks cannot identify.
 
-**Panel** — the agy + Codex sources run by default on every hub route and on `--no-hub` (PR #277);
-announce panel on/off with the route. A route judged lite runs one reviewer only (*Lite
+**Panel** — for Codex queue and new-work receipts with `review_policy: risk-based`, use
+`panel_required` to choose three required sources or one independent reviewer. The
+`dispatch-ci` reason preserves the PR and CI requirement even outside a linked worktree.
+Without that receipt policy, the agy + Codex sources run by default on hub and on `--no-hub`.
+Announce panel on/off with the route. A route judged lite runs one reviewer only (*Lite
 reviewer* below): lite skips `ci-wait.sh`, so a panel there would still be `.pending` at the
 pre-merge reclaim. An explicit `--panel` forces hub on an otherwise lite-eligible diff.
 With `--no-hub`, reclaim once at the local stop point. Skip engines that preflight reports unavailable.
 
-**Lite reviewer** — lite runs one reviewer: the engine that did **not** drive this cycle, so the
+**Lite reviewer** — lite and single-reviewer dispatch runs use the engine that did **not** drive this cycle, so the
 diff is never graded by the model that wrote it (model inversion: each model family misses
 different defect classes, and a same-model review shares the author's blind spots).
 

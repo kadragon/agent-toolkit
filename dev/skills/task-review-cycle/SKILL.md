@@ -3,7 +3,7 @@ name: task-review-cycle
 description: >-
   Internal review-cycle primitive for `task-review`. Not a standalone entry
   point — do not invoke without an explicit caller argument.
-version: 1.29.0
+version: 1.30.0
 ---
 # Dev Review Cycle
 Review workflow adapted from [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (2026-10-15).
@@ -109,7 +109,7 @@ PR_URL=$(jq -r '.pr_url' <<<"$RESULT")
 Before launching reviewers, use `references/consolidation-guide.md` → *Resume checkpoints* and
 record the attempt for a dispatched task per *Dispatch timing*.
 Apply `references/review-sources.md` → *Data-sharing policy* to every primary, panel, and fallback reviewer.
-**Lite → one reviewer, the engine that did not drive this cycle (`references/risk-routing.md` → *Lite reviewer*), then the advisory pass below.** Otherwise
+**Lite or single-reviewer dispatch → one reviewer (`references/risk-routing.md` → *Lite reviewer*).** Otherwise
 **one Claude reviewer in a foreground shell-out.** Use `EFFORT="high"` when the latest floor
 reports `claude_effort: "high"` or the behavioral risk is material. Otherwise pass empty. Supply passing
 evidence for checks already run. Leave execution-only criteria without results pending full
@@ -136,7 +136,7 @@ bash "$SKILL_DIR/scripts/claude-review.sh" "${BASE_BRANCH}" "${EFFORT}" "${CONTR
 Use the permitted lite fallback or grade the contract inline. Apply the same review scope.
 Disclose self-grading and satisfy required independence with an allowed reviewer.
 
-**Panel** — launch per `references/review-sources.md` one turn before the reviewer call.
+**Panel** — when Step 1 selects it, launch per `references/review-sources.md` one turn before the primary.
 **Never wait on or stop** panel runs. Reclaim per `references/late-source-reclaim.md`.
 
 **Advisory comments** — follow `references/review-sources.md` → *Advisory comments pass*

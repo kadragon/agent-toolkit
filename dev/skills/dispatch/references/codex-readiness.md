@@ -24,7 +24,7 @@ home, settings and trust decisions intact.
    `collect <child receipt> --close --force`. The restart runs SessionStart with approval.
 3. Start the task children idle with the same `--wave`. Use `send-wave` for
    [reserved queue assignments](launch-handoff.md#reserved-queue-waves), or
-   `send --run <child receipt>` for an individual task. Launch never accepts `--trust-hooks` with a wave. A warning, a changed or
+   `send --run <child receipt>` for an individual task. Launch never accepts `--trust-hooks` with a wave. An unrecognized warning, a changed or
    incomplete hook inventory, a missing snapshot, or an unverifiable Herdr process holds delivery.
 4. Close each child with `collect --close` when it stops. Retain those receipts until
    `dispatch.py release <wave receipt>` removes the private home and snapshot. An uncertain
@@ -164,20 +164,20 @@ with or without `--task`. Check `codex --help` for support (verified on Codex CL
 Verify the enabled hook sources and commands and get explicit authorization for the bypass.
 The flag runs enabled hooks without requiring persisted trust for this process and does not
 save approval. Repository trust, hook failures, plugin cache checks and delivery checks still apply.
-On the first send for a verified opt-in receipt, dispatch opens the warning viewer with F2
-and reads each page in order. It recognizes these native notices:
+Dispatch opens the warning viewer with F2 and reads each page in order. All send paths can
+dismiss the native weekly-limit notice labeled `Warning`, which reports the remaining quota
+threshold and directs the user to `/status`. The first send for a verified opt-in receipt can
+also dismiss these startup notices:
 
 - The `--dangerously-bypass-hook-trust` notice that enabled hooks may run without review.
 - The `Under-development features enabled:` notice, with the feature list and the
   `suppress_unstable_features_warning = true` setting in the Codex config path. Dispatch checks
   the full message template.
-- The weekly-limit notice labeled `Warning`, which reports the remaining quota threshold
-  and directs the user to `/status`.
 
-Dispatch closes the viewer with Esc only after recognizing every page and finding the bypass
-notice. It then rechecks the composer and waits for an idle terminal before sending. An
-unrecognized page or a missing bypass notice leaves the viewer open and withholds the task
-for manual review.
+Dispatch closes the viewer with Esc after recognizing every page. If any startup notice
+appears, the bypass notice must also be present. Dispatch then rechecks the composer and
+the delivery conditions for that send. An unrecognized page leaves the viewer open for
+manual review.
 Omit `--trust-hooks` to use the manual review below.
 
 ## Before a shared-cache Codex wave
