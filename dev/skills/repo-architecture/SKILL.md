@@ -42,7 +42,8 @@ parts of the codebase that keep changing for a reason that is not mechanical.
   files that **co-change** for one behavior, areas with repeated **defects** or fix commits,
   **test friction** (absent, slow, brittle, or dominated by collaborator setup), and
   **planned work** that will revisit the area (queue items, design docs). Read a bounded
-  `git log` (a few hundred commits, `--name-only` or `--stat`, limited to the area) and tell
+  `git log` (a few hundred commits, `--name-only` or `--stat`; repo-wide to choose the area,
+  then narrowed to it) and tell
   mechanical changes — lockfiles, generated files, version bumps, renames, formatting, bulk
   migrations — from real ones by reading the commits, not by filename patterns. Change counts
   are one input, never the ranking. Scattered changes with no clear hot spot, or a hot spot that
@@ -146,14 +147,16 @@ Two things to settle before queuing, because they decide the ticket's size:
 ## Step 4 — Queue it
 
 Re-run `queue_backend.py rejected` immediately before filing — the list from Step 1 may be
-stale, and a match without a cleared re-file bar stops the filing. Then send the accepted
+stale, and a match without a cleared re-file bar stops the filing, and so does a recheck that fails or
+is incomplete — report the candidate and the unconfirmed check in the conversation instead. Then send the accepted
 candidate to `queue_backend.py create` (bundled with `dev:task-next`). Follow
 `../task-next/references/queue-backend-contract.md` → *Filing findings*. On GitHub, file it
 under the standing grant, with a stable key for the candidate, the agreed scope and acceptance
 criterion, the observable behavior to preserve with its first verification, and the vocabulary
 term for what gets deepened (a removal names the module removed instead). A candidate
-re-offered after a rejection gets a new stable key that reflects what changed, and the
-returned issue must be open before you report it filed. Report the issue ref.
+re-offered after a rejection takes its key from the rejected entry and the agreed scope, not from
+the new evidence, which goes in the body; look for an open item of that scope (`inventory`)
+and reuse it, and the returned issue must be open before you report it filed. Report the issue ref.
 
 On `edit_file`, append the accepted candidate to `backlog.md` as a normal item — scope, the acceptance
 criterion in one line, the behavior to preserve with its first verification, and the vocabulary
