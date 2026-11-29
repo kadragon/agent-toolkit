@@ -8,10 +8,11 @@ Use the route selected by `security-overview.md` § 2-1.
 - **Private GitHub issues:** use the remediation text below for the title and describe the action
   in the body. Include the alert kind and source number. File one issue per alert with
   `queue_backend.py create` and label it `security` plus one priority. Map CRITICAL to `p0`,
-  HIGH to `p1`, MODERATE to `p2`, and LOW to `p3`. For code scanning, normalize severity
-  per [API patterns](api-patterns.md#severity-mapping) first. Use `p0` for an open secret
-  scanning alert because the credential needs revocation. Default unclassified Dependabot or
-  code scanning alerts to `p2`. For example, a HIGH Dependabot alert numbered 42 uses this item:
+  HIGH to `p1`, MODERATE to `p2`, and LOW to `p3`. For code scanning, derive severity per
+  [API patterns](api-patterns.md#severity-mapping), preferring the reported security severity.
+  Use `p0` for an open secret scanning alert because the credential needs revocation.
+  Default unclassified Dependabot or code scanning alerts to `p2`. For example, a HIGH
+  Dependabot alert numbered 42 uses this item:
 
   ```json
   {"key":"gh-alert/dependabot/42","title":"[FIX] Upgrade the affected dependency","body":"Dependabot alert #42. Upgrade to the patched version.","labels":["security","p1"]}

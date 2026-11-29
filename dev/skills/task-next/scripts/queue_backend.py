@@ -3213,16 +3213,19 @@ def run_github_write_tests(tmp: str, git) -> None:
     gh = _FakeGitHub()
     review_drafts = [
         {"key": "review-parent", "title": "[DEBT] Review follow-ups — PR #7", "labels": ["review", "p3"]},
-        {"key": "review-p3", "title": "[FIX] Correct the status text", "parent_key": "review-parent",
-         "labels": ["review", "p3", "someday"]},
+        {"key": "review-active", "title": "[FIX] Fix inaccurate progress", "parent_key": "review-parent",
+         "labels": ["review", "p2"]},
+        {"key": "review-p3", "title": "[FIX] Correct the status text", "labels": ["review", "p3", "someday"]},
         {"key": "review-decision", "title": "[FIX] Retire the old reader", "parent_key": "review-parent",
          "body": "Needs decision: choose a rollout strategy", "labels": ["review", "p1", "needs-decision"]},
     ]
     _, out = handle("create", dict(req, items=review_drafts), {ENV_VAR: "github"}, gh)
-    _assert(len(out["created"]) == 3 and all(
+    _assert(len(out["created"]) == len(review_drafts) and all(
         gh.issues[n]["labels"] == {QUEUE_LABEL, *item["labels"]}
         for n, item in enumerate(review_drafts, start=1)
     ), "review drafts retain their source, priority and scheduling labels")
+    _assert(gh.issues[2]["parent"] == 1 and gh.issues[3]["parent"] is None and gh.issues[4]["parent"] == 1,
+            "a standalone P3 stays out of the parent with higher-priority follow-ups")
 
     gh = _FakeGitHub(private=True)
     installed_sweep = [

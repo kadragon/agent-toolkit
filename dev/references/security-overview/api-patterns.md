@@ -100,13 +100,20 @@ gh api --hostname "${REPO_HOST}" "repos/${OWNER}/${REPO}/code-scanning/alerts?st
 | `rule.id` | Rule identifier (e.g., `js/sql-injection`) |
 | `rule.description` | Human-readable rule description |
 | `rule.severity` | error, warning, note |
+| `rule.security_severity_level` | Reported security severity when available |
 | `most_recent_instance.location.path` | File path |
 | `most_recent_instance.location.start_line` | Line number |
 | `tool.name` | Scanner tool (CodeQL, etc.) |
 
 ### Severity Mapping
 
-CodeQL returns `rule.severity` as `error`, `warning`, or `note`. Use the same severity mapping for reports and queued fixes.
+For GitHub queue priority, prefer the recognized `rule.security_severity_level` value
+(`critical`, `high`, `medium`, or `low`). Normalize `medium` to MODERATE. For example, a rule
+with `security_severity_level: critical` and `severity: warning` gets `p0`.
+Use the diagnostic mapping below when the security severity is unavailable or unrecognized.
+Reports and the legacy file queue use the existing diagnostic mapping.
+
+CodeQL returns `rule.severity` as `error`, `warning`, or `note`.
 
 | `rule.severity` | Severity | Notes |
 |-----------------|-----------------|-------|

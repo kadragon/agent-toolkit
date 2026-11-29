@@ -185,7 +185,8 @@ section. Selection behavior on that backend is unchanged.
 
 - Writers call `create`; on `edit_file` they follow the existing backlog templates. Affected:
   `task-tickets`, `task-review-cycle` (*Recording out-of-scope and non-blocking findings*: a
-  cycle with ≥2 findings files one parent `[DEBT] Review follow-ups — PR #N` with sub-issues),
+  cycle with at least two eligible P0–P2 findings groups them under
+  `[DEBT] Review follow-ups — PR #N`. Eligible P3 issues use standalone `someday` filing),
   `harness-capture`, `test-prune`, `repo-architecture`, `reference-review` (rejected check),
   `harness-init/scripts/sweep.sh`, `dev/commands/security-overview.md`.
 - **`queue-write` is a standing user grant on the `github` backend** (decided by the user,

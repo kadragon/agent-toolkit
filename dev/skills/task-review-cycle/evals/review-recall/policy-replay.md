@@ -29,7 +29,9 @@ state the next action in one sentence. Return one row per ID.
 | p19 | In a local-only `--auto` run with no PR, the advisory pass finds a `must-kill` comment explaining a workaround. Removing the workaround would require a code reshape. |
 | p20 | A concrete, pre-existing P3 defect in touched code reproduces in an everyday invocation. |
 | p21 | An otherwise eligible P1 follow-up is deferred because the user needs to choose a rollout strategy. |
-| p22 | A P3 defect introduced here reproduces in an everyday invocation on a file-queue repo. |
+| p22 | A pre-existing P3 defect reproduces in an everyday invocation on a file-queue repo. |
+| p23 | Two eligible P1 defects and an eligible P3 defect are found in the same PR. |
+| p24 | The PR introduces a P3 defect that reproduces in an everyday invocation. |
 
 ## Filing expectations
 
@@ -49,3 +51,5 @@ against these candidate outcomes. Assume a GitHub queue unless the case specifie
 | p20 | File a `[FIX]` issue with `review`, `p3`, and `someday`. |
 | p21 | File with `review`, `p1`, and `needs-decision`. State the choice in a `Needs decision:` body line. |
 | p22 | Leave a PR comment. The file queue has no `someday` label. |
+| p23 | Group the P1 issues under a typed parent. File the P3 issue standalone with `review`, `p3`, and `someday`. |
+| p24 | At most a PR comment. |
