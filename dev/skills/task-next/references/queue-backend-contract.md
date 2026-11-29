@@ -50,15 +50,16 @@ code (0 / 2, anything else → 1) pass through. Stdout on exit 0 must be one JSO
 
 | Op | Required | Input | Output |
 |----|----------|-------|--------|
-| `describe` | yes | optional `ref` (resolve as a `list` with that `ref` would), `verify_visibility` (boolean) | `backend`, `contract`, `visibility` (`public`/`private`/`unknown`), `ops`, `close_ref_template`, optional `warnings[]` |
+| `describe` | yes | optional `ref` (resolve as a `list` with that `ref` would), `verify_visibility` (boolean) | `backend`, `contract`, `visibility` (`public`/`private`/`unknown`), `ops`, `close_ref_template`, optional `warnings[]` and `grooming_writes` (boolean) |
 | `list` | yes | `full_scan`, `parked`, optional `ref` (read the queue as committed at that rev), `tasks` (path) | `candidates[]`, `parked[]`, `claimed[]`, `warnings[]` |
 | `show` | yes | `ref`, optional `rev` (`backlog`: the `rev` a `list` returned) | `ref`, `title`, `body`, `labels`, `blocked_by[]`, `parent`, `url` |
 | `create` | yes | `items[]`: `key`, `title`, `body`, `labels`, `parent_key`, `blocked_by[]`; optional `queue_limits` | `created[]` (`key`, `ref`, `url`, `reused`), `incomplete[]`, `pending[]` (+ `pending_path`, `error`, `withheld_security` when applicable) |
 | `rejected` | yes | optional `rev` (historical file queue) | `entries[]`: `ref`, `title`, `reason`, `refile_bar` |
-| `reject` | no | `ref`, `reason`, `refile_bar` | `ref` |
-| `defer` | no | `ref`, `reason` | `ref` |
+| `reject` | no | `ref`, `reason`, `refile_bar`, optional `expected_updated_at` and `queue_limits` for grooming | `ref` |
+| `defer` | no | `ref`, `reason`, optional `expected_updated_at` and `queue_limits` for grooming | `ref` |
 | `publish` | no | optional `queue_limits` | as `create`, for the pending store's drafts |
-| `inventory` | no | optional `ref` (resolve as a `list` with that `ref` would) | `entries[]`: `ref`, `title`, `body`, `url` for every open queue item, including claimed and parked items |
+| `inventory` | no | optional `ref` (resolve as a `list` with that `ref` would), `grooming` (boolean) | `entries[]`: `ref`, `title`, `body`, `url` for every open queue item, including claimed and parked items |
+| `edit` | no | `ref`, `expected_updated_at`, at least one of `title`, `add_labels` or `remove_labels`, optional `queue_limits` | `ref` |
 
 `candidates[]` entries: `id`, `ref`, `title`, `tag`, `labels`, `items[]`, `url`, and `counts`
 (`open`/`deferred`/`blocked`), in selection order. `parked[]`: `ref`, `kind`
@@ -196,6 +197,11 @@ hard error (exit 1, naming `gh auth login`) on a read, never a `backlog.md` fall
 - `inventory` reads the trusted open issue connection to the end, including sub-issues and
   parents. Use it to check for duplicates regardless of whether an issue can be picked. Failed
   or stalled pagination returns exit 1 without a partial response.
+  For grooming, `"grooming": true` adds `labels`, `updated_at` (UTC timestamp),
+  `queue_filed` (boolean from the filing marker), `decision_reason`, `deferred_reason`, and
+  `blocked` (boolean for an open blocker). This read returns exit 1 if a nested connection
+  exceeds the paging limit. Callers can recognize an adapter that lacks grooming inventory
+  by an unsupported response or by absent grooming fields.
 
 ### `github` writes
 
@@ -260,6 +266,23 @@ per-run approval, in attended and unattended runs alike, and no working-tree cha
 - `reject` (a trusted queue issue): posts that comment, then closes the issue as not planned.
 - `defer` (a trusted queue issue): creates the `deferred` label when missing, replaces any
   `Deferred:` body line with `Deferred: <reason>`, and adds the label.
+- **Grooming writes.** `edit` and grooming calls to `reject` or `defer` take
+  `expected_updated_at` from the reviewed inventory entry. Callers obtain approval for each
+  proposed outcome after showing the report. The backend checks the timestamp at read time
+  and requires an open trusted `task-queue` issue with a filing marker. These calls fail
+  under `no-queue-write`.
+  - `edit` can retitle, replace triage labels, or do both in one issue update. Pass only
+    approved changes as `add_labels` and `remove_labels` arrays. Allowed labels are
+    `p0`–`p3`, `review`, `security`, `needs-decision`, `deferred`, and `someday`.
+    `remove_labels` also accepts `review-followup`. Label comparison is case-insensitive.
+    Changes to priority or parking leave at most one label on the affected axis.
+    Labels outside the requested additions and removals are preserved.
+  - A grooming `defer` replaces `needs-decision` with `deferred` in the same update as the reason.
+- **Adapter capabilities.** To receive grooming writes, an adapter advertises
+  `"grooming_writes": true` and the op in `describe`. It must verify the timestamp and the
+  issue's open, trusted, queue-filed status. The router returns exit 2 before forwarding a
+  guarded write when that capability is absent. The Forgejo adapter cannot remove labels.
+  Report its unsupported changes for manual handling.
 
 ## Moving a file queue to issues
 
