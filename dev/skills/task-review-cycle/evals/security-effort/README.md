@@ -1,12 +1,12 @@
 # Security-effort fixtures
 
-Fixture set for the `EFFORT=high`-on-`SECURITY_HIT` decision
+Fixture set for the high-effort rule for security paths
 (`../trigger-eval.json` holds trigger cases only; this directory holds the
 recall experiment). Each `.patch` is a minimal diff that plants one known
 vulnerability chain: f1–f6 in a single clean file, f7 across two changed
-files plus one unchanged caller the repo must also carry. Every fixture trips the `SECURITY_HIT`
-capture in `../../references/risk-routing.md`, so each one represents the
-diff class the `EFFORT="high"` rule fires on.
+files plus one unchanged caller the repo must also carry. Every fixture yields a
+`security-path` reason from `../../scripts/risk_floor.py`, matching the
+`EFFORT="high"` rule in `../../references/risk-routing.md`.
 
 | Fixture | File (trips `SECURITY_HIT` via) | Planted bug |
 |---|---|---|

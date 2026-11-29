@@ -3,7 +3,7 @@ name: task-review-cycle
 description: >-
   Internal review-cycle primitive for `task-review`. Not a standalone entry
   point — do not invoke without an explicit caller argument.
-version: 1.26.0
+version: 1.27.0
 ---
 # Dev Review Cycle
 Review workflow adapted from [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/) (2026-10-15).
@@ -85,14 +85,13 @@ fi
 `unstaged_left` lists dirt left out (in scope → stage, re-run). Non-zero exit → HEAD rejected;
 `guard_skipped: true` → report.
 
-**Route by risk** — `references/risk-routing.md`, evaluated on every run including explicit path
-flags. Its floor block is mandatory: every capture forces hub with required CI — neither
-`--lite` nor a judgment call may route one lite. Judgment escalates, never below. `--no-hub` stays local-only and stops before merge; report required
-remote checks as pending. Announce path, rationale, mandatory checks, and panel on/off in one line.
+**Route by risk** — run `references/risk-routing.md` → *Floor* on every candidate, including
+explicit path requests. Apply judgment only when the floor is `lite-eligible`. Announce the
+path, reasons, mandatory checks, and panel on/off in one line.
 
-Before choosing lite, run `cycle_state.py authorize --action base-merge` and `--action
-base-push`; both must pass. PR-only routes hub; no-push already selected local review. Unknown commit
-authority stops before Step 1 with work/evidence preserved (`git-authorization.md`).
+Lite requires `cycle_state.py authorize --action base-merge` and `--action base-push`; both must pass.
+Pass `--hub-required` when either fails and hub is allowed. PR-only routes hub and no-push stays local.
+Unknown commit authority stops before Step 1 with work/evidence preserved (`git-authorization.md`).
 Hub path — push and open the PR before any review:
 
 ```bash
@@ -114,8 +113,8 @@ Before launching reviewers, use `references/consolidation-guide.md` → *Resume 
 record the attempt for a dispatched task per *Dispatch timing*.
 Apply `references/review-sources.md` → *Data-sharing policy* to every primary, panel, and fallback reviewer.
 **Lite → one reviewer, the engine that did not drive this cycle (`references/risk-routing.md` → *Lite reviewer*), then the advisory pass below.** Otherwise
-**one Claude reviewer — a foreground shell-out, never a spawned agent.** `SECURITY_HIT` non-empty
-(latest floor run) or material behavioral risk → `EFFORT="high"`, else empty. Supply passing
+**one Claude reviewer in a foreground shell-out.** Use `EFFORT="high"` when the latest floor
+reports `claude_effort: "high"` or the behavioral risk is material. Otherwise pass empty. Supply passing
 evidence for checks already run. Leave execution-only criteria without results pending full
 verification at Step 6. Bash `timeout: 600000`:
 
@@ -124,7 +123,7 @@ CLAUDE_ALLOWED="<true only when the policy permits Claude>"
 [[ "$CLAUDE_ALLOWED" == true ]] || { echo '{"code_review_slot":"policy-excluded"}'; exit 0; }
 SKILL_DIR="<absolute parent directory of the loaded SKILL.md>"
 BASE_BRANCH="<from Setup>"
-EFFORT="<high when the latest floor run's SECURITY_HIT was non-empty or the risk is material, else empty>"
+EFFORT="<high from the latest floor or material risk, else empty>"
 CONTRACT=$(cat <<'SPRINT_CONTRACT'
 <Sprint Contract verbatim and archive path. Label check results "Lint/test evidence:" only for
  the criteria each result directly grades. Label other results "Targeted evidence:". List any
@@ -155,7 +154,8 @@ Follow `references/consolidation-guide.md` for findings, advisory results, and d
 
 1. Apply the approved findings and run targeted checks on the changed code. Follow
    `references/consolidation-guide.md` → *Fix rounds and re-review* for the one general
-   re-review cap, focused contract/security confirmation, and routing after the cap.
+   re-review cap and focused contract/security confirmation. Before reviewing a repair, commit
+   it in Step 5 and re-run the floor for that head.
 2. A fix newly touched another plugin or skill `SKILL.md` → follow the shared cycle's *Version bump*.
 3. **Retrospect (signal-gated).** A user correction, recurring gotcha, or reusable workflow this
    cycle → call the Skill tool with "dev:harness-capture" now. Review has already run, so it
@@ -186,10 +186,12 @@ with `gh pr edit`, keeping every closing line.
 pre-merge stops finish CI and preserve the archive. Use the guide's *Dispatch pre-merge report*
 for every dispatched PR, whichever CLI runs it. Other PR-only runs report ready after final verification.
 
-**Lite path** — fetch the current base and re-run the floor after any repair. A non-empty `FLOOR_HIT` or
-base tip outside the reviewed HEAD's history → Step 1's hub block, then launch unused hub
-sources once and follow Steps 3–5 under the existing cap before the hub path below.
-Otherwise apply *Final verification* without panel reclaim before the local merge and push:
+**Lite path** — fetch the current base with `git fetch origin "$BASE_BRANCH"`, capture its
+`FETCH_HEAD` commit SHA, and re-run `references/risk-routing.md` → *Floor* on that base.
+A `hub` result or fetched base outside the reviewed HEAD's history → Step 1's hub block, then
+launch unused hub sources once and follow Steps 3–5 under the existing cap. Follow the local-only
+stop if the result is `local`. With `lite-eligible` and the base in the reviewed HEAD's history,
+apply *Final verification* without panel reclaim before the local merge and push:
 
 ```bash
 FEATURE_BRANCH="<from Setup>"

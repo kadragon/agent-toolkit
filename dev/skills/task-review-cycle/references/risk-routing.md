@@ -5,64 +5,46 @@ judgment table that may only escalate above it. The reviewer count follows the p
 
 Evaluate on every run, including explicit path flags.
 
-**Floor** — fill in `DISPATCH_RUN` inside this block each time it runs, including the
-Step 6 lite recheck. Use the absolute `run.json` path beside the assigned `result.json` for
-a dispatched run and an empty string for a non-dispatched run. Capture first, then read
-the captures:
+**Floor** — run this block for the committed candidate in Step 1 and again after repairs.
+For the Step 6 lite recheck, fetch the base and use the same block with its fetched commit.
+
+Set `RISK_BASE` to the base branch from Setup or the fetched base commit in Step 6.
+For a dispatched run, set `DISPATCH_RUN` to the absolute
+`run.json` path beside the assigned `result.json`, including when the receipt is missing. Use
+an empty string for other runs. Set `ROUTE_FLAGS` from these inputs:
+
+| Input | Flag |
+|---|---|
+| Explicit route or panel request | Forward `--no-hub`, `--lite`, `--pr`, or `--panel` as supplied |
+| Local-only Git authority | `--no-hub` |
+| Git authority permits hub and restricts lite | `--hub-required` |
+| Required remote checks | `--ci-required` |
+| Panel source still running for this cycle | `--panel-running` |
 
 ```bash
 SKILL_DIR="<absolute parent directory of the loaded SKILL.md>"
-LOCAL_FLAG="<from authorization route: --no-hub or empty>"
-PREFLIGHT=$(bash "$SKILL_DIR/scripts/preflight.sh" "$LOCAL_FLAG")
-BASE_BRANCH=$(jq -r '.base_branch' <<<"$PREFLIGHT")
-CHANGED_FILES=$(git diff "${BASE_BRANCH}...HEAD" --name-only)
-SECURITY_HIT=$(echo "$CHANGED_FILES" | grep -Ei 'auth|crypto|secret|permission|network|\.env$|/env[./]|/env$|environment|\.github/workflows|(^|/)(dev|prod|guard|mods)/hooks|(^|/)\.claude/hooks/|(^|/)\.githooks/' | head -1 || true)
-BINARY_HIT=$(git diff "${BASE_BRANCH}...HEAD" --numstat | cut -f1,2 | grep -m1 -e '-' || true)
-MODE_OR_RENAME=$(git diff "${BASE_BRANCH}...HEAD" --summary | grep -E '^ (mode change|rename) ' | head -1 || true)
-# Read NUL-delimited paths so Git's display quoting never affects the match.
-SCRIPT_HIT=$(
-  # Match raw filename bytes even when they are invalid in the caller's locale.
-  LC_ALL=C
-  while IFS= read -r -d '' script_path; do
-    if [[ "$script_path" =~ ^(dev|prod|guard|mods)/.*\.(sh|py|ps1|cjs|ts|tsx)$ ]]; then
-      printf '%s\n' "$script_path"
-      break
-    fi
-  done < <(git diff "${BASE_BRANCH}...HEAD" --name-only -z)
-)
-# a linked worktree (`../../task-next/references/cycle.md` → *Worktree cycle*): the lite merge's `git checkout <base>` cannot run here
-WORKTREE_HIT=$([[ "$(git rev-parse --path-format=absolute --git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]] && echo linked-worktree || true)
+RISK_BASE="<base branch from Setup or fetched base commit>"
 DISPATCH_RUN="<assigned absolute run.json path, or empty for a non-dispatched run>"
-DISPATCH_REVIEW_HIT=""
-if [[ -n "$DISPATCH_RUN" ]]; then
-  if [[ -f "$DISPATCH_RUN" ]]; then
-    DISPATCH_REVIEW_HIT=$(jq -er '
-      (if has("review_policy") then .review_policy != "head-bound" else (.require_review_sources // false) != false end)
-      | if . then "three-source-review" else "" end
-    ' "$DISPATCH_RUN") || exit 1
-  else
-    DISPATCH_REVIEW_HIT="three-source-review"
-  fi
-fi
-FLOOR_HIT="${SECURITY_HIT}${BINARY_HIT}${MODE_OR_RENAME}${SCRIPT_HIT}${WORKTREE_HIT}${DISPATCH_REVIEW_HIT}"
+ROUTE_FLAGS=()  # populate from the table above
+RISK_FLOOR=$(python3 "$SKILL_DIR/scripts/risk_floor.py" --base "$RISK_BASE" \
+  --dispatch-run "$DISPATCH_RUN" "${ROUTE_FLAGS[@]}") || exit 1
 ```
 
-`FLOOR_HIT` non-empty means some row below forces hub. A lite route re-runs this block after
-Step 5 commits a Step 4 fix (SKILL.md Step 6): a review fix can add the script the first pass never saw.
+Read the JSON for its candidate `head`, `route`, `reasons` (stable reason codes and a
+representative path when applicable), `ci_required`, and `claude_effort`. Stop on a failed
+check and resolve the reported error before routing.
 
-| Capture non-empty | Floor |
-|-------------------|-------|
-| `SECURITY_HIT`, `BINARY_HIT`, or `MODE_OR_RENAME` | **hub** with required CI; `--lite` cannot bypass, and judgment cannot route it lite |
-| `SECURITY_HIT` | also `EFFORT="high"` in Step 2 |
-| `SCRIPT_HIT` | **hub** with required CI; `--lite` cannot bypass |
-| `WORKTREE_HIT` | **hub**; `--lite` cannot bypass — the lite merge checks out the base, which the main worktree holds |
-| `DISPATCH_REVIEW_HIT` | **hub** with required CI when Git authority permits it, including a resumed lite review |
+| Route | Action |
+|---|---|
+| `local` | Local review only. Report any required remote checks as pending. |
+| `hub` | Hub review with CI. Report the reason codes, even when lite was requested. |
+| `lite-eligible` | Apply judgment and the existing Git authorization checks before selecting lite. |
 
-An assigned result without a receipt keeps the three-source default. Local-only authority
-still stops before merge.
-
-A shipped script forces hub so the panel reviews it: quoting, shell-expansion and interpreter-shim
-defects are where the non-Claude engines earn their slot.
+Security paths, binary changes, mode changes, renames, shipped scripts, linked worktrees and
+three-source dispatch receipts force hub when remote Git authority permits it. An assigned
+receipt path whose file is missing retains the three-source default. A security path also sets
+`claude_effort` to `high`. A shipped script gets panel review for quoting, shell expansion
+and interpreter-shim defects.
 
 **Judgment** — escalate above the floor, never below it. Inspect the diff for execution rules,
 deletion, permissions, deployment, state transitions, security, and how well the changed behavior
@@ -72,7 +54,7 @@ it chooses neither a route nor a reviewer count alone.
 | Condition | Path/review |
 |-----------|-------------|
 | Required remote checks, or uncertain risk | **hub** with required CI |
-| Low-risk, readily verified change, every floor capture empty, no panel source running, and repo policy permits bypassing remote CI | **lite** eligible, regardless of prose length |
+| Low-risk, readily verified change, floor is `lite-eligible`, no panel source running, and repo policy permits bypassing remote CI | **lite** eligible, regardless of prose length |
 | Execution/deletion rules or scripts with material behavioral risk | **hub** |
 | Large but mechanical/documentary diff | Judge review surface; size alone picks no route |
 
@@ -83,9 +65,8 @@ keeps the cycle local.
 **Panel** — the agy + Codex sources run by default on every hub route and on `--no-hub` (PR #277);
 announce panel on/off with the route. A route judged lite runs one reviewer only (*Lite
 reviewer* below): lite skips `ci-wait.sh`, so a panel there would still be `.pending` at the
-pre-merge reclaim. An explicit `--panel` therefore forces hub, even on a diff whose captures are
-all empty — except under `--no-hub`, which always wins, stays local, and runs the reclaim once at
-its stop point. An engine preflight reports unavailable is skipped, not waited for.
+pre-merge reclaim. An explicit `--panel` forces hub on an otherwise lite-eligible diff.
+With `--no-hub`, reclaim once at the local stop point. Skip engines that preflight reports unavailable.
 
 **Lite reviewer** — lite runs one reviewer: the engine that did **not** drive this cycle, so the
 diff is never graded by the model that wrote it (model inversion: each model family misses
