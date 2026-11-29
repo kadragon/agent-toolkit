@@ -225,6 +225,9 @@ class DispatchReceiptTests(DispatchTestCase):
             self.assertFalse(resumes_pre_merge_stop(inherited, cwd, "codex", "$task-next --resume another"))
             self.assertIsNone(pre_merge_resume(receipt, {**idle_replacement, "sent": True}, cwd))
             self.assertIsNone(pre_merge_resume(receipt, idle_replacement, cwd / "another-repo"))
+            activated = {**idle_replacement, "cli": "claude", "sent": True, "pre_merge_stop": True}
+            inherited = pre_merge_resume(cwd / "replacement" / "run.json", activated, cwd)
+            self.assertFalse(resumes_pre_merge_stop(inherited, cwd, "claude", "/dev:task-next --resume another"))
             receipt.with_name("result.json").unlink()
             resume = pre_merge_resume(receipt, run, cwd)
             self.assertTrue(resumes_pre_merge_stop(resume, cwd, "claude", "/dev:task-next --resume unit"))
@@ -884,8 +887,11 @@ class DispatchReceiptTests(DispatchTestCase):
                     write_json(previous, {**self.RECEIPT, "cli": "codex", **previous_fields})
 
                 def start_child(*_args, **_kwargs):
-                    # The previous helper only checks run.json and rejects an addressless receipt.
-                    self.assertFalse(receipt.exists())
+                    # The previous helper needs an address string to read the early policy.
+                    pending = json.loads(receipt.read_text(encoding="utf-8"))
+                    self.assertIs(pending["launch_pending"], True)
+                    self.assertEqual(pending["address"], "")
+                    self.assertEqual(pending["created_ms"], -1)
                     with self.assertRaisesRegex(SystemExit, "cannot read dispatch receipt"):
                         load_run(receipt)
                     if previous_fields is None:
@@ -3944,6 +3950,25 @@ class CodexSendTests(DispatchTestCase):
                     with self.assertRaisesRegex(SystemExit, "task withheld.*F2"):
                         self.launch_codex(directory, respond, trust_hooks=True, task="$task-next")
                 self.assertEqual(operations, [*keys, "send"] if accepts else keys)
+
+    def test_late_weekly_limit_warning_during_startup_turn_one_recheck(self):
+        terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE, "turn": 1}
+        ready = "  >_ OpenAI Codex (v0.172.0)\n\n" + self.READY
+        weekly = self.WEEKLY_LIMIT_NOTICE.replace("3 of 3", "1 of 1")
+        frames = iter([self.BYPASS_NOTICE, ready, weekly])
+        operations = []
+
+        def respond(command, *args):
+            if command == "get":
+                return {**terminal, **self.WORKING} if operations[-1:] == ["send"] else terminal
+            if command == "read":
+                return self.screen(next(frames, ready))
+            operations.append(args[-1] if command == "keys" else command)
+            return {"started": True}
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.launch_codex(directory, respond, trust_hooks=True, task="$task-next")
+        self.assertEqual(operations, ["esc", "esc", "send"])
 
     def test_launch_codex_holds_unrecognized_or_unapproved_weekly_warning(self):
         terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE}

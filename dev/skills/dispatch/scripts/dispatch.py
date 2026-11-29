@@ -403,9 +403,10 @@ def load_run(path, *, allow_pending=False):
     try:
         run = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(run, dict):
-            if isinstance(run.get("address"), str):
-                return run
-            if allow_pending and run.get("launch_pending") is True and "review_policy" in run:
+            if run.get("launch_pending") is True:
+                if allow_pending and "review_policy" in run:
+                    return run
+            elif isinstance(run.get("address"), str) and run["address"]:
                 return run
         raise ValueError("expected a Herdr terminal receipt")
     except (OSError, ValueError) as error:
@@ -678,9 +679,6 @@ def report_review(args):
             write_atomic(path, raw.decode("utf-8-sig"))
             return
         receipt = path.with_name("run.json")
-        pending_receipt = path.with_name("launch-pending.json")
-        if not receipt.exists() and pending_receipt.exists():
-            receipt = pending_receipt
         # Preserve the three-source gate for callers that do not have a dispatch receipt.
         run = load_run(receipt, allow_pending=True) if receipt.exists() else None
         required = requires_review_sources(run) if run is not None else True
@@ -1283,9 +1281,10 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
         history = phase_timing.empty_history()
     launch_policy = review_policy_fields(three_source)
     if args.cli == "claude":
-        if pre_merge_stop("claude", args.message, handoff) or resumes_pre_merge_stop(
-            resume, cwd.resolve(), "claude", args.message,
-        ):
+        matching_resume = resumes_pre_merge_stop(resume, cwd.resolve(), "claude", args.message)
+        if matching_resume:
+            launch_policy["pre_merge_resume"] = resume
+        if matching_resume or pre_merge_stop("claude", args.message, handoff):
             launch_policy["pre_merge_stop"] = True
     elif resume is not None:
         launch_policy["pre_merge_resume"] = resume
@@ -1360,10 +1359,11 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
             print(f"dispatch timing unavailable: {error}", file=sys.stderr)
 
     if args.cli == "claude":
-        # Older reporting helpers look only for run.json, which requires a terminal address.
+        # Older report helpers require an address string. An empty address and impossible
+        # creation time let them read policy without matching any real terminal.
         try:
-            write_json(receipt.with_name("launch-pending.json"),
-                       {"launch_pending": True, "handoff": handoff, **launch_policy})
+            write_json(receipt, {"launch_pending": True, "address": "", "created_ms": -1,
+                                 "parent": home, "handoff": handoff, **launch_policy})
         except OSError as error:
             raise SystemExit(f"Claude launch withheld; could not publish review policy: {error}") from None
         save_launch_timing()
@@ -1908,11 +1908,16 @@ def send_task(args, run_path):
     dismissed_warning_turn = None
     closing_warning = None
     closing_warning_until = 0
+    prefetched_warning = None
     try:
         deadline = time.monotonic() + 30
         while True:
-            screen_reads += 1
-            screen, text = read_codex_screen(address, with_text=True)
+            if prefetched_warning is not None:
+                screen, text = prefetched_warning
+                prefetched_warning = None
+            else:
+                screen_reads += 1
+                screen, text = read_codex_screen(address, with_text=True)
             if resend and screen != "ready":
                 if screen == "waiting":
                     print_screen_tail(address, text, run)
@@ -2048,7 +2053,10 @@ def send_task(args, run_path):
                         if snapshot == "hooks":
                             raise SystemExit(f"{address}: task withheld; inspect the Codex hook status with /hooks")
                         if snapshot in {"warning", "warning-view"}:
-                            raise SystemExit(warning_withheld)
+                            if dismissed_warning_turn is None or time.monotonic() >= deadline:
+                                raise SystemExit(warning_withheld)
+                            prefetched_warning = snapshot, startup_text
+                            continue
                         initial = snapshot == "ready" and startup_composer(startup_text)
                     if not initial:
                         raise SystemExit(f"{address}: first task withheld; this child already started a turn")
