@@ -59,8 +59,7 @@ line above it.
 
 > **Upgrading from a dev release with bundled hooks?** Refresh the marketplace and
 > install `guard@kadragon` alongside the dev update before starting a working session.
-> In Codex, review and trust its three hooks in `/hooks`. A dev update by itself removes
-> the previous hook registrations.
+> A dev update by itself removes the previous hook registrations.
 
 > **Migrating from `toolkit@kadragon`?** The former single plugin is now split into
 > `dev@kadragon` and `prod@kadragon`. Remove the old plugin
@@ -115,18 +114,18 @@ Via `~/.claude/settings.json`:
 
 ### Codex
 
-Codex uses `.agents/plugins/marketplace.json` and `.codex-plugin/plugin.json` manifests:
+Codex loads skills from `~/.agents/skills/<name>`. Link them from a local checkout under bare
+names (`$task-next`, `$dispatch`); a `git pull` in the checkout updates them:
 
 ```bash
-codex plugin marketplace add kadragon/agent-toolkit
-codex plugin add dev@kadragon
-codex plugin add prod@kadragon
-codex plugin add guard@kadragon
+git clone https://github.com/kadragon/agent-toolkit.git
+for dir in "$PWD"/agent-toolkit/dev/skills/*/ "$PWD"/agent-toolkit/prod/skills/*/; do
+  ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"
+done
 ```
 
-After the first install, review the three `guard` hooks in Codex with `/hooks`.
-Future `guard` releases require review again because Codex fingerprints the hook bundle.
-Releases that change only `dev` or `prod` preserve that approval.
+Register the three `guard` hooks (`guard/hooks.json`) in your Codex hooks configuration, pointing at
+the checkout's `guard/hooks/`, and review them once with `/hooks`.
 
 Install only ✅/⚠️ skills from the tables above.
 

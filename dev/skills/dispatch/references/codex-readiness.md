@@ -1,54 +1,24 @@
 # Codex readiness
 
-## Verified wave
+## Skills and hooks
 
-Use `dispatch.py pin --repo "<agent-toolkit checkout>" --commit "<full verified commit SHA>"
---codex "<absolute native Codex executable>"`. Review the chosen commit, including the
-hook manifests and the files their commands run. Each wave exports the plugins in that commit's marketplace into a uniquely named local
-marketplace and installs them in a private `CODEX_HOME`. Current commits ship dev, prod, and
-guard. Earlier supported commits ship dev and prod with the hooks inside dev.
-A shared marketplace refresh cannot replace those files. Prepare a new wave for a later commit.
-Dispatch protects the snapshot files against ordinary edits and verifies the plugin trees,
-including executable scripts and skills, before each launch
-and send. Codex's effective hook inventory must point at those same cached bytes.
+Codex children load skills from `~/.agents/skills/<name>`, linked from the local agent-toolkit
+checkout under bare names (`$task-next`, `$dispatch`). Link once; a `git pull` in the checkout
+updates every later child, with no plugin cache to refresh or pin:
 
-The command prints a wave receipt, the private home and the native executable. If needed,
-sign in with `codex login` using that exact executable and `CODEX_HOME` only for that process.
-The private home uses file-backed credentials. Keep its path private, and leave the shared
-home, settings and trust decisions intact.
+```sh
+for dir in "<checkout>"/dev/skills/*/ "<checkout>"/prod/skills/*/; do
+  ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"
+done
+```
 
-1. Start the review child with the normal Codex launch fields and `--wave <wave receipt>`,
-   omitting `--task`. Confirm the target directory in Codex when required.
-2. In the native hook dialog, review and approve each required hook individually. Check the
-   hook paths and commands in the pinned cache. Close the review child with
-   `collect <child receipt> --close --force`. The restart runs SessionStart with approval.
-3. Start the task children idle with the same `--wave`. Use `send-wave` for
-   [reserved queue assignments](launch-handoff.md#reserved-queue-waves), or
-   `send --run <child receipt>` for an individual task. Launch never accepts `--trust-hooks` with a wave. An unrecognized warning, a changed or
-   incomplete hook inventory, a missing snapshot, or an unverifiable Herdr process holds delivery.
-4. Close each child with `collect --close` when it stops. Retain those receipts until
-   `dispatch.py release <wave receipt>` removes the private home and snapshot. An uncertain
-   launch or missing child receipt blocks release. Inspect the launch and confirm its terminal
-   stopped before manual recovery.
+Do not also install `dev@kadragon` or `prod@kadragon` in Codex: the plugin copy would shadow
+or duplicate the linked skills (`codex plugin remove <plugin>`). Claude keeps the plugin.
 
-The adapter uses Codex CLI 0.172.0 and its local marketplace and app-server hook inventory.
-Dispatch starts the native Codex executable via Herdr's `hc connect` and `terminal.run`.
-The call sets `CODEX_HOME` for the one terminal. Herdr 0.1.22 exposes this in its API on
-Windows even though its `hc run` command has no `--env` option. The delivery gate requires
-Herdr to identify the foreground program as that Codex executable.
-
-The private home omits shared user configuration, instructions and personal plugins. If the
-task requires those guards or settings, use the shared-cache wait unless equivalent guards
-are present in the verified plugin snapshot and the private configuration preserves the policy.
-The adapter holds launch and delivery when it detects additional user-level hooks, rules or
-approval, sandbox, feature or shell environment settings. It also holds when Herdr cannot pass the
-environment, the Codex CLI is incompatible, or the project exposes hooks outside the verified
-snapshot or a hook command leads to an external entrypoint. Explicit pinned launches stay blocked in those cases. Use the shared-cache readiness
-wait below separately.
-
-Sources: [Codex local marketplaces](https://developers.openai.com/plugins/build/plugins#add-a-marketplace-from-the-cli),
-[native hook trust](https://learn.chatgpt.com/docs/hooks), and
-[Herdr JSON-RPC](https://github.com/herdrdev/herdr-core/blob/master/schema/README.md#connecting).
+The guard hooks (`commit-guard`, `memory-guard`, `session-start`) reach Codex through the home
+repo's `global/codex-hooks.json`, which points at the checkout's `guard/hooks/`. Dispatch no
+longer inspects the plugin cache or the hook inventory, so a child without them runs unguarded:
+check the home's hook sync before a wave.
 
 ## Approval checks before a wave
 
@@ -86,7 +56,7 @@ inside the sandbox. The status flag skips an optional index refresh in the prote
 directory. Use the sandbox for reading the assigned result and for writing a temporary
 sibling and renaming it over `result.json` in the receipt's writable temporary directory.
 
-For direct network reads of an existing PR during a shared-cache review or resume, an
+For direct network reads of an existing PR during a review or resume, an
 operator can add a temporary `.rules` file under the active user layer's `rules/` directory
 (`~/.codex/rules/` by default) and start a child. Review the rule before
 installing it, substitute the intended host, repository and numeric PR number in both the
@@ -159,11 +129,11 @@ child. See the [Codex sandbox documentation](https://learn.chatgpt.com/docs/sand
 
 ## Hook trust at launch
 
-On the shared cache, Herdr's `dispatch.py launch --trust-hooks` passes `--dangerously-bypass-hook-trust` to Codex
+Herdr's `dispatch.py launch --trust-hooks` passes `--dangerously-bypass-hook-trust` to Codex
 with or without `--task`. Check `codex --help` for support (verified on Codex CLI 0.172.0).
 Verify the enabled hook sources and commands and get explicit authorization for the bypass.
 The flag runs enabled hooks without requiring persisted trust for this process and does not
-save approval. Repository trust, hook failures, plugin cache checks and delivery checks still apply.
+save approval. Repository trust, hook failures and delivery checks still apply.
 Dispatch opens the warning viewer with F2 and reads each page in order. All send paths can
 dismiss the native weekly-limit notice labeled `Warning`, which reports the remaining quota
 threshold and directs the user to `/status`. The first send for a verified opt-in receipt can
@@ -180,85 +150,6 @@ the delivery conditions for that send. An unrecognized page leaves the viewer op
 manual review.
 Omit `--trust-hooks` to use the manual review below.
 
-## Before a shared-cache Codex wave
-
-Install and enable `guard@kadragon` when updating from a dev release that bundled its hooks. Approve its hooks
-once in an idle Codex child. Codex fingerprints the full `guard` bundle, so a new guard release
-requires review. A dev-only or prod-only release preserves the guard approval.
-Dispatch holds task delivery when the installed dev has moved its hooks and guard is missing
-from the shared cache.
-
-Run the preparation command from the home session and specify the trusted target directory.
-
-```sh
-python3 -I "<dispatch>/scripts/dispatch.py" prepare-codex --repo "<agent-toolkit checkout>" --cwd "<target repo>"
-```
-
-The command fetches the checkout's default remote branch, resolves its head to a full commit SHA,
-and compares installed kadragon plugin versions. When the home's `[marketplaces.kadragon] ref` in
-`config.toml` is not that SHA, or the versions differ, it rewrites `ref` to the SHA, upgrades the
-marketplace, then starts and closes an idle Herdr child. The JSON reports `pinned` (the SHA) and
-`previously_pinned` (the old SHA, or null for a home that floated). The edit keeps the file's
-permissions and follows a symlinked `config.toml`; a failed `upgrade` puts the old `ref` back.
-Read `pending_hooks` in its JSON for the exact enabled hooks Codex marks untrusted or modified.
-`hook_content_diffs` compares the affected kadragon plugin's hook manifest and bundled hook
-files with a previously observed trusted copy in this Codex home. If native startup refresh
-replaces the old cache before its trust can be inspected, the command uses the last recorded
-trusted copy or reports that no trusted copy is available. Third-party pending hooks appear in `pending_hooks` with their
-native source paths and review status.
-
-If hooks need approval, launch an idle child and use **Review hooks** or `/hooks`. Close the
-review child and restart so approved SessionStart hooks can run. Start the task children idle,
-then use [Reserved queue waves](launch-handoff.md#reserved-queue-waves) for independent queue units
-or `dispatch.py send --run <receipt> -- <address> '<first message>'` for an individual task.
-
-Preparation and dispatch startup share a local lock scoped to the Codex home. Shared-cache
-launches carry a Herdr label for that cache. Run preparation after all labeled children finish.
-Children from different Herdr homes can share a pinned cache when the installed kadragon
-plugin versions match the prepared cache and the pinned commit. Before starting a pinned
-shared-cache child, dispatch checks for project marketplace overrides and verifies that each
-Git marketplace checkout matches its full commit SHA. Pin any other Git marketplaces in
-the shared home before using the cache. On an unpinned cache, wait for labeled children
-from other homes to finish or use a [verified wave](#verified-wave).
-Use an explicit Herdr parent when launching from outside a home session on an unpinned cache.
-For a same-home sibling on an unpinned cache, dispatch warns to run `prepare-codex`
-and compares the installed versions with a fresh fetch of the remote head. A failed check or a
-version mismatch holds startup. Standalone Codex startup and dispatch versions predating the label
-can still refresh an unpinned cache.
-
-Codex 0.172.0 starts a configured-marketplace upgrade on every startup, and a new marketplace
-commit force-reinstalls the plugins and deletes the previous version directories. A `ref` set to a
-full commit SHA stops that: Codex resolves it without contacting the remote, and an installed
-snapshot that already matches is left alone. Every wave therefore runs on a pinned home, and the
-pin only moves in `prepare-codex`, between waves. `codex plugin marketplace add --ref` cannot
-move an existing pin, and a `-c` override leaves `config.toml` on the old SHA so the next startup
-reverts the snapshot; preparation edits `config.toml` instead. Use a [verified wave](#verified-wave)
-when concurrent work needs a fixed plugin version on an unpinned home.
-[Codex startup implementation](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core-plugins/src/manager.rs#L3139-L3181),
-[checkout verification](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core-plugins/src/marketplace_upgrade.rs#L253-L277),
-[marketplace config type](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/config/src/types.rs#L1291-L1299).
-
-## Plugin update during a shared-cache wave
-
-On a home pinned by `prepare-codex`, a Codex startup outside the wave cannot update or delete
-anything: the pin holds until the next preparation advances it. The detection below is the
-fallback for a home that is not pinned (an older preparation, or a hand-edited `ref`).
-
-A Codex startup outside the wave can update guard and delete its old version directory.
-Live children can still point at that directory and report `• Hook failed … os error 2`.
-A dev-only update leaves these hook entrypoints in guard in place. Before migration, the
-same hook failure can occur when the older dev plugin is updated.
-
-`launch` records the installed `~/.codex/plugins/cache/kadragon/<plugin>/<version>` for each
-plugin in the receipt, and each `collect` compares it with the installed one. A change prints a
-warning on stderr and adds `plugin_drift`. A removed launch-time directory, or a `• Hook failed`
-event on the screen, reports `stop_reason: hooks_broken`.
-
-On either signal, stop the child before its next Git write — a commit, push, or merge made
-without hooks skips their guards. Keep the receipt and any work already produced, warm up the
-new plugin as above once no other Codex cycle is mid-task, then relaunch per
-[escalation.md → Relaunch](escalation.md#relaunch) after checking what the child already did.
-
 ## Readiness blockers
 
 Read the live screen with `hc read --lines 0 <address>` before resolving a blocked send.
@@ -272,11 +163,11 @@ Read the live screen with `hc read --lines 0 <address>` before resolving a block
   warnings, close the warning view and open the local `/hooks` command from a clear composer
   with `hc keys <address> / h o o k s enter`. Review and approve as above. F2 only opens the
   warnings view. Dismiss an unrelated warning after confirming it does not affect hook trust.
-- **Hook failed, blocked, or stopped** — inspect the cause before any task. For a changed-plugin warning or failure,
+- **Hook failed, blocked, or stopped** — inspect the cause before any task. For a changed-hook warning or failure,
   if the live `/hooks` view has nothing to approve, restart the child without a task and use
   **Review hooks** at startup. Restart after approval if the failure remains on screen or if
   a SessionStart hook had already been skipped.
-- **Plugin hook approval required after a send** — stop the affected child before it proceeds
+- **Hook approval required after a send** — stop the affected child before it proceeds
   with hooks disabled. Keep its receipt, preserve any work already produced, and review the
   hooks in a fresh idle child once the other Codex cycles have finished. Check what the affected
   child already did before deciding whether to resend the task.
@@ -289,9 +180,7 @@ approval is unavailable during manual review, or a warning remains, report the b
 withhold the task. For an unconfirmed send, check for work with `dispatch.py peek <receipt>`.
 If no work is visible, inspect the raw screen for the submitted prompt, drafts, or dialogs before retrying.
 
-A send hold with a clear composer can indicate a stale installed plugin. Update it or use the current script.
-If a marketplace update replaced the installed directory, run `send --run <receipt>` using
-the current installed script. By default an unconfirmed receipt blocks another scripted send until
+By default an unconfirmed receipt blocks another scripted send until
 the child writes a new result or starts a turn past the one recorded at send; then `send`
 accepts it as delivered. Otherwise inspect the transcript and result file first. If the task
 started and its hooks are trusted, let the existing session finish. If the text is still in its
@@ -315,7 +204,7 @@ For older receipts missing the delivery phase, a resend on turn 1 requires the s
   after the send rules that out.
 - An unconfirmed receipt is accepted as delivered once the child writes a new result. After
   Herdr acknowledges a send, a clear composer and a working or completed turn can also
-  confirm it. The send checks for plugin hook approval failures for two seconds after
+  confirm it. The send checks for hook approval failures for two seconds after
   delivery first appears confirmed. If the failure appears later while watching the child,
   follow the same stop and review procedure under *Readiness blockers*.
 

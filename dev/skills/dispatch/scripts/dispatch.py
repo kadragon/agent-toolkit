@@ -32,15 +32,7 @@
       Read timing or record a review/CI attempt or an independently confirmed merge.
   dispatch.py collect RECEIPT [--stall-minutes N] [--close [--force]]
       Read the result, status and any stop reason. Close an owned child.
-      A Codex child whose hooks fail, or whose launch-time kadragon plugin version directory
-      was removed, reports stop_reason hooks_broken; any plugin version change warns on stderr.
-  dispatch.py prepare-codex --repo PATH --cwd PATH [--parent ADDRESS]
-      Pin the shared marketplace to the remote head commit, upgrade it, and report the native
-      hooks awaiting review.
-  dispatch.py pin --repo PATH --commit SHA --codex PATH
-      Create an isolated Codex wave. Launch idle children with launch --wave WAVE.
-  dispatch.py release WAVE
-      Release the private home and verified snapshot after all registered children close.
+      A Codex child whose hooks fail reports stop_reason hooks_broken.
   dispatch.py wait RUN [RUN ...] [--until OUTCOMES] [--timeout SECONDS]
       Print one brief line per child and another only when its displayed state changes.
 """
@@ -50,9 +42,7 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,9 +54,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import phase_timing  # noqa: E402
-import pinned_wave  # noqa: E402
 import routing  # noqa: E402
-import shared_codex  # noqa: E402
 
 CLAUDE_SETTINGS = {
     "promptSuggestionEnabled": False,
@@ -78,8 +66,6 @@ HOOK_BLOCKER = re.compile(
     r"^(?:[•└⚠]\ufe0f?\s*)?(?:(?:\d+\s+)?hooks? needs? review|"
     r"hook (?:failed|stopped)|blocked by hook|(?:plugin contents changed;\s*)?hook approval required)\b",
     re.IGNORECASE)
-RUNTIME_HOOK_BLOCKER = re.compile(
-    r"^(?:[•└⚠]\ufe0f?\s*)?(?:hook (?:failed|stopped)|blocked by hook)\b", re.IGNORECASE)
 # Codex can show this cause on its own or as a detail of a hook failure.
 PLUGIN_HOOK_FAILURE = re.compile(
     r"^(?:[•└⚠]\ufe0f?[ \t]*|(?:•[ \t]*)?hook failed\b[^\n]*?"
@@ -130,14 +116,11 @@ POLICY_ERROR = re.compile(r"API Error:.*\busage policy\b", re.IGNORECASE)
 STOP_USAGE = "Usage limit reached"
 STOP_FILTER = "Stopped by a safety or usage-policy filter"
 STOP_HOOKS = "hooks_broken"
-PLUGIN_MARKETPLACE = shared_codex.MARKET
 STALL_MINUTES = 30
 SCREEN_POLL_SECONDS = 0.25
 POST_SEND_SETTLE_SECONDS = 2
 CLOSE_WAIT_SECONDS = 10
 LAUNCH_LOOKUP_SECONDS = 30
-WARMUP_SETTLE_SECONDS = 2
-MARKETPLACE_UPGRADE_SECONDS = 180
 DRAFT_CLEARS = 5
 DRAFT_CLEAR_SETTLE_SECONDS = 1
 WARNING_CLOSE_SETTLE_SECONDS = 1
@@ -241,115 +224,6 @@ def codex_home():
 
 def codex_models_cache():
     return codex_home() / "models_cache.json"
-
-
-def plugin_cache():
-    return codex_home() / "plugins" / "cache" / PLUGIN_MARKETPLACE
-
-
-def installed_plugin_versions():
-    """Return {plugin: newest installed version} from the Codex plugin cache."""
-    versions = {}
-    try:
-        plugins = sorted(entry for entry in plugin_cache().iterdir()
-                         if entry.name in pinned_wave.PLUGINS and entry.is_dir())
-    except OSError:
-        return versions
-    for plugin in plugins:
-        try:
-            names = [entry.name for entry in plugin.iterdir() if entry.is_dir()]
-        except OSError:
-            continue
-        if names:
-            versions[plugin.name] = max(names, key=lambda name: ([int(n) for n in re.findall(r"\d+", name)], name))
-    return versions
-
-
-def plugin_drift(run):
-    """Compare the plugin versions recorded at launch with the installed ones."""
-    started = run.get("plugin_versions")
-    if not isinstance(started, dict) or not started:
-        return [], []
-    current = installed_plugin_versions()
-    changed = [f"{plugin} {version} -> {current.get(plugin, 'missing')}"
-               for plugin, version in sorted(started.items()) if current.get(plugin) != version]
-    removed = [plugin for plugin, version in sorted(started.items())
-               if not (plugin_cache() / plugin / version).is_dir()]
-    return changed, removed
-
-
-@contextmanager
-def lock_shared_cache(home):
-    try:
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except OSError as error:
-        raise SystemExit(f"cannot initialize the shared Codex cache lock: {error}") from None
-    with lock_run(home / "dispatch-shared-cache.json", wait=LAUNCH_LOOKUP_SECONDS, label="shared Codex cache"):
-        yield
-
-
-def shared_cache_children(label):
-    try:
-        terminals = hc_json("ls", "--label", label, timeout=LAUNCH_LOOKUP_SECONDS)["terminals"]
-        if not isinstance(terminals, list) or any(not isinstance(terminal, dict) for terminal in terminals):
-            raise ValueError("invalid terminal list")
-        live_children = [terminal for terminal in terminals if terminal.get("state") == "live"]
-        for terminal in live_children:
-            address = terminal.get("address")
-            if not isinstance(address, str) or not address.strip():
-                raise ValueError("invalid live terminal address")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"cannot check the shared Codex cache for live waves: {error}") from None
-    return live_children
-
-
-def require_shared_cache_available(children, *, parent=None, preparing=False):
-    others = [terminal for terminal in children
-              if preparing or parent is None or terminal.get("parent") != parent]
-    if others:
-        addresses = ", ".join(terminal["address"] for terminal in others)
-        guidance = ("; use --parent to associate siblings with a home session"
-                    if parent is None and not preparing else "")
-        raise SystemExit(f"shared-cache Codex startup withheld: a live wave uses this cache "
-                         f"({addresses}); wait for it to finish or use a pinned wave{guidance}")
-
-
-def verify_shared_cache_versions(home, installed, pin):
-    prepared = json.loads((home / "dispatch-prepared-cache.json").read_text(encoding="utf-8"))
-    repo = Path(prepared["repo"])
-    if pin is None:
-        print("warning: the shared Codex marketplace is not pinned to a commit, so any Codex startup can "
-              "refresh it and delete the plugin caches live children use; run prepare-codex between waves to pin it",
-              file=sys.stderr)
-    else:
-        shared_codex.ensure_commit(repo, pin)
-    expected = shared_codex.remote_versions(repo, prepared["versions"], pin)
-    if installed != prepared["versions"] or any(installed.get(name) != version for name, version in expected.items()):
-        raise ValueError(f"marketplace versions changed ({expected})")
-    return expected
-
-
-SHARED_CACHE_DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError,
-                            pinned_wave.PinError, subprocess.SubprocessError)
-
-
-def verify_shared_cache_startup(home, cwd, installed, children, parent):
-    pin = None
-    try:
-        pin = shared_codex.marketplace_pin(home)
-        if pin is not None:
-            shared_codex.verify_git_marketplace_pins(home, cwd, pin)
-        if not children:
-            return
-        if pin is None:
-            require_shared_cache_available(children, parent=parent)
-        expected = verify_shared_cache_versions(home, installed, pin)
-        if pin is not None and installed != expected:
-            raise ValueError(f"marketplace versions changed ({expected})")
-    except SHARED_CACHE_DATA_ERRORS as error:
-        if children or pin is not None:
-            raise SystemExit(f"shared-cache Codex startup withheld: {error}; "
-                             "prepare the cache between waves or use a pinned wave") from None
 
 
 def resolve_codex_model(model):
@@ -1168,185 +1042,7 @@ def route(args):
     print(json.dumps({"cli": args.cli, "model": model, "effort": args.effort, "launch_args": launch_args, **audit}))
 
 
-PIN_ERRORS = (pinned_wave.PinError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
-
-
-def close_codex_warmup(run):
-    address = run["address"]
-    # Retry a transient read, and close only when Herdr still confirms ownership.
-    try:
-        terminal = hc_json("get", address, timeout=CLOSE_WAIT_SECONDS)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        terminal = hc_json("get", address, timeout=CLOSE_WAIT_SECONDS)
-    verify_terminal(run, terminal)
-    if terminal["state"] != "finished":
-        hc_json("kill", address, timeout=CLOSE_WAIT_SECONDS)
-        wait_for_terminal_exit(run)
-    hc_json("rm", address, timeout=CLOSE_WAIT_SECONDS)
-
-
-def warmup_codex(binary, cwd, parent, label):
-    name = f"dispatch-warmup-{secrets.token_hex(4)}"
-    started = time.time_ns() // 1_000_000 - 1000
-    try:
-        reply = hc_json("run", "--bg", "--no-notify", "--name", name, "--cwd", str(cwd),
-                        "--label", label, *(["--parent", parent] if parent else ["--no-parent"]),
-                        binary, "--no-daemon", "--no-alt-screen", timeout=LAUNCH_LOOKUP_SECONDS)
-        address = reply["address"]
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        raise ValueError(f"warm-up launch could not be confirmed; check {name} in Herdr: {error}") from None
-
-    run = {"address": address, "name": name, "parent": parent, "launched_ms": started}
-    startup_error = None
-    try:
-        terminal = hc_json("get", address, timeout=LAUNCH_LOOKUP_SECONDS)
-        verify_terminal(run, terminal)
-        deadline = time.monotonic() + LAUNCH_LOOKUP_SECONDS
-        settled_after = None
-        while (remaining := deadline - time.monotonic()) > 0:
-            screen = hc_json("read", "--lines", "0", address, timeout=remaining)
-            if screen["complete"] and screen["how"] == "screen":
-                content = screen["text"]
-                failure = next((line for line in codex_hook_rows(content.splitlines())
-                                if RUNTIME_HOOK_BLOCKER.match(line)), None)
-                if failure:
-                    raise ValueError(f"warm-up startup hook failed: {failure}")
-                if codex_screen(content) in {"ready", "warning", "hooks"}:
-                    now = time.monotonic()
-                    if settled_after is None:
-                        settled_after = now + WARMUP_SETTLE_SECONDS
-                    if now >= settled_after:
-                        return
-                else:
-                    settled_after = None
-            else:
-                settled_after = None
-            terminal = hc_json("get", address, timeout=max(0.01, deadline - time.monotonic()))
-            verify_terminal(run, terminal)
-            if terminal["state"] == "finished":
-                raise ValueError("warm-up exited before the startup screen")
-            time.sleep(min(SCREEN_POLL_SECONDS, max(0, deadline - time.monotonic())))
-        raise ValueError("timed out waiting for Codex startup")
-    except (OSError, ValueError, KeyError, SystemExit, subprocess.SubprocessError) as error:
-        startup_error = error
-        raise
-    finally:
-        try:
-            close_codex_warmup(run)
-        except (OSError, ValueError, KeyError, SystemExit, subprocess.SubprocessError) as error:
-            detail = f"could not close warm-up {address} ({name}): {error}; inspect it in Herdr"
-            raise ValueError(f"{startup_error}; {detail}" if startup_error else detail) from None
-
-
-def prepare_codex(args):
-    home = codex_home().resolve()
-    label = shared_codex.cache_label(home)
-    parent = args.parent or os.environ.get("HC_TERMINAL_ID") or None
-    try:
-        cwd = Path(args.cwd).expanduser().resolve(strict=True)
-        repo = Path(args.repo).expanduser().resolve(strict=True)
-        binary = shutil.which("codex")
-        if binary is None:
-            raise ValueError("Codex CLI executable not found")
-        with lock_shared_cache(home):
-            require_shared_cache_available(shared_cache_children(label), preparing=True)
-            before = installed_plugin_versions()
-            commit = shared_codex.remote_head(repo)
-            expected = shared_codex.remote_versions(repo, before, commit)
-            pinned = shared_codex.marketplace_pin(home)
-            baseline_path = home / "dispatch-trusted-hooks.json"
-            baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.exists() else {}
-            try:
-                _, old_hooks = shared_codex.inventory(binary, home, cwd, before)
-            except (OSError, ValueError, KeyError):
-                if installed_plugin_versions() == before:
-                    raise
-                # The inventory process can race Codex's own startup refresh.
-                old_hooks = {}
-            baseline.update({name: info for name, info in old_hooks.items() if info["trusted"]})
-            write_json(baseline_path, baseline)
-            current = installed_plugin_versions()
-            if pinned != commit or any(current.get(name) != version for name, version in expected.items()):
-                # A full-SHA ref makes later Codex startup refreshes no-ops until the next preparation moves it.
-                previous = shared_codex.pin_marketplace(home, commit) if pinned != commit else None
-                try:
-                    shared_codex.command([binary, "plugin", "marketplace", "upgrade", shared_codex.MARKET],
-                                         cwd=cwd, timeout=MARKETPLACE_UPGRADE_SECONDS)
-                except (OSError, subprocess.SubprocessError):
-                    # The snapshot did not move, so a new ref would make the next Codex startup do the upgrade.
-                    if previous is not None:
-                        shared_codex.write_config(home / "config.toml", previous)
-                    raise
-            warmup_codex(binary, cwd, parent, label)
-            installed = installed_plugin_versions()
-            if any(installed.get(name) != version for name, version in expected.items()):
-                raise ValueError(f"installed versions after warm-up {installed} differ from expected {expected}")
-            pending, snapshot = shared_codex.inventory(binary, home, cwd, installed, require_guard="guard" in expected)
-            if installed_plugin_versions() != installed:
-                raise ValueError("the installed plugins changed during final hook discovery; prepare the wave again")
-            diffs = shared_codex.trusted_diff(pending, snapshot, baseline)
-            baseline.update({name: info for name, info in snapshot.items() if info["trusted"]})
-            write_json(baseline_path, baseline)
-            write_json(home / "dispatch-prepared-cache.json", {"repo": str(repo), "versions": installed})
-    except (OSError, ValueError, KeyError, TypeError, pinned_wave.PinError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"cannot prepare shared-cache Codex: {error}") from None
-    print(json.dumps({"before": before, "expected": expected, "installed": installed, "upgraded": before != installed,
-                      "pinned": commit, "previously_pinned": pinned,
-                      "pending_hooks": pending, "hook_content_diffs": diffs}, ensure_ascii=False))
-
-
-def pin(args):
-    try:
-        path, wave = pinned_wave.prepare(Path(args.repo).resolve(), args.commit, args.codex)
-    except PIN_ERRORS as error:
-        raise SystemExit(f"cannot pin Codex wave: {error}; see shared-cache readiness") from None
-    print(json.dumps({"wave": str(path), "home": str(path.parent / "home"), "codex": wave["binary"],
-                      "commit": wave["commit"], "versions": wave["versions"]}, ensure_ascii=False))
-
-
-def release(args):
-    try:
-        path = pinned_wave.wave_path(args.wave)
-        with lock_run(path):
-            wave = pinned_wave.read_wave(path)
-            for receipt in wave["children"]:
-                child = load_run(Path(receipt))
-                if child.get("wave") != str(path) or not child.get("closed_reason"):
-                    raise pinned_wave.PinError(f"wave child must be closed first: {receipt}")
-            write_json(path, {**wave, "released": True})
-        pinned_wave.remove(path.parent)
-    except PIN_ERRORS as error:
-        raise SystemExit(f"cannot release Codex wave: {error}") from None
-    print(json.dumps({"wave": str(path), "released": True}, ensure_ascii=False))
-
-
 def launch(args):
-    wave_arg = getattr(args, "wave", None)
-    if wave_arg is None:
-        launch_child(args)
-        return
-    if args.cli != "codex" or getattr(args, "trust_hooks", False) or args.task is not None:
-        raise SystemExit("--wave requires an idle Codex launch and forbids --trust-hooks")
-    try:
-        path = pinned_wave.wave_path(wave_arg)
-        if not path.is_file():
-            raise pinned_wave.PinError("wave receipt is missing")
-    except PIN_ERRORS as error:
-        raise SystemExit(f"pinned launch withheld: {error}; see shared-cache readiness") from None
-    with lock_run(path):
-        try:
-            wave = pinned_wave.read_wave(path)
-            if wave.get("released"):
-                raise pinned_wave.PinError("wave has been released")
-            pinned_wave.ensure_shared_guards_are_preserved(codex_home())
-            pinned_wave.verify_herdr()
-            trusted = pinned_wave.verify(path, wave, Path(args.cwd).expanduser().resolve(strict=True))
-        except PIN_ERRORS as error:
-            raise SystemExit(f"pinned launch withheld: {error}; see shared-cache readiness") from None
-        launch_child(args, path, wave, trusted)
-
-
-def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
     cwd = Path(args.cwd).expanduser()
     title = normalized_title(getattr(args, "title", None))
     name = terminal_name(args.name) if args.name else child_name(cwd.name, title)
@@ -1394,9 +1090,6 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
             launch_policy["pre_merge_stop"] = True
     elif resume is not None:
         launch_policy["pre_merge_resume"] = resume
-    if wave:
-        codex_args = child_argv(args.cli, model, args.effort, message, args.keep_connectors)
-        child = [wave["binary"], *codex_args[1:]]
     if not args.dry_run:
         terminals = hc_json("ls")["terminals"]
         if home:
@@ -1415,28 +1108,14 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
             raise SystemExit(f"no such directory: {cwd}")
         result_path = Path(tempfile.mkdtemp(prefix="dispatch-")) / "result.json"
     warn_linked_worktree(cwd)
-    if child is None:
-        child = child_argv(args.cli, model, args.effort, message, args.keep_connectors, result_path,
-                           trust_hooks=trust_hooks, require_review_sources=three_source,
-                           risk_based=launch_policy["review_policy"] == "risk-based")
-    labels = {"title": title} if title else {}
-    shared_home = codex_home().resolve() if args.cli == "codex" and not wave else None
-    shared_label = shared_codex.cache_label(shared_home) if shared_home is not None else None
-    if wave:
-        labels[pinned_wave.WAVE_LABEL] = wave["market"]
-        params = {"argv": child, "cwd": str(cwd.resolve()), "name": name, "parent": home,
-                  "no_parent": home is None, "no_notify": True, "outlive_parent": True, "labels": labels,
-                  "env": {"CODEX_HOME": str(wave_path.parent / "home"), "CLAUDE_PLUGIN_ROOT": "",
-                          "PYTHONDONTWRITEBYTECODE": "1"}}
-        argv = ["hc", "connect"]
-    else:
-        argv = ["hc", "run", "--bg", "--json", "--no-notify", "--outlive-parent",
-                "--name", name, "--cwd", str(cwd), *(["--label", f"title={title}"] if title else []), *(["--label", shared_label] if shared_label else []),
-                *(["--parent", home] if home else ["--no-parent"])]
+    child = child_argv(args.cli, model, args.effort, message, args.keep_connectors, result_path,
+                       trust_hooks=trust_hooks, require_review_sources=three_source,
+                       risk_based=launch_policy["review_policy"] == "risk-based")
+    argv = ["hc", "run", "--bg", "--json", "--no-notify", "--outlive-parent",
+            "--name", name, "--cwd", str(cwd), *(["--label", f"title={title}"] if title else []),
+            *(["--parent", home] if home else ["--no-parent"])]
     if args.dry_run:
-        preview = {"name": name, **resolved, **quota, "argv": argv if wave else [*argv, *child]}
-        if wave:
-            preview["terminal_run"] = params
+        preview = {"name": name, **resolved, **quota, "argv": [*argv, *child]}
         if title:
             preview["title"] = title
         if args.task is not None:
@@ -1444,14 +1123,6 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
         print(json.dumps(preview, ensure_ascii=False))
         return
     receipt = result_path.with_name("run.json")
-    if wave:
-        wave["children"].append(str(receipt))
-        try:
-            write_json(wave_path, wave)
-        except OSError as error:
-            raise SystemExit(f"pinned launch withheld; could not register child: {error}") from None
-    versions = {}
-    guard_enabled_at_launch = None
     started_ms = phase_timing.now_ms()
     try:
         phase_timing.new_launch(history, started_ms)
@@ -1476,52 +1147,22 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
         save_launch_timing()
     launched_ms = started_ms - 1000  # slack for clock rounding between processes
     try:
-        if wave:
-            reply = hc_rpc("terminal.run", params, LAUNCH_LOOKUP_SECONDS)
-        else:
-            with lock_shared_cache(shared_home) if shared_home is not None else nullcontext():
-                if shared_home is not None:
-                    children = shared_cache_children(shared_label)
-                    versions = installed_plugin_versions()
-                    verify_shared_cache_startup(shared_home, cwd.resolve(), versions, children, home)
-                    if "guard" in versions:
-                        try:
-                            guard_enabled_at_launch = shared_codex.guard_enabled(shared_home, cwd.resolve())
-                        except (OSError, ValueError, AttributeError):
-                            guard_enabled_at_launch = False
-                stdout = subprocess.run([*argv, *child], capture_output=True, text=True, encoding="utf-8", check=True,
-                                        timeout=LAUNCH_LOOKUP_SECONDS).stdout
+        stdout = subprocess.run([*argv, *child], capture_output=True, text=True, encoding="utf-8", check=True,
+                                timeout=LAUNCH_LOOKUP_SECONDS).stdout
     except SystemExit:
         with suppress(OSError):
             result_path.parent.rmdir()
         raise
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
         raise SystemExit(f"hc run failed ({error}); a child may be running, so do not retry the launch. "
-                         f"Find terminal {name!r} with hc ls"
-                         + (f"; wave reference retained for {receipt}" if wave else "")) from None
+                         f"Find terminal {name!r} with hc ls") from None
     try:
-        if wave:
-            error = reply.get("error") or {}
-            kind = (error.get("data") or {}).get("kind")
-            if kind in {"name_taken", "spawn_failed", "invalid_params"} or error.get("code") in {-32601, -32602}:
-                wave["children"].remove(str(receipt))
-                try:
-                    write_json(wave_path, wave)
-                    receipt.parent.rmdir()
-                except OSError as cleanup_error:
-                    raise SystemExit(f"Herdr rejected the launch and started no child. "
-                                     f"Could not clear reservation {receipt}: {cleanup_error}") from None
-                raise SystemExit(f"Herdr rejected the pinned launch: {kind or error.get('code')}: "
-                                 f"{error.get('message', '')}")
-            address = reply["result"]["address"]
-        else:
-            address = json.loads(stdout)["address"]
+        address = json.loads(stdout)["address"]
         if not isinstance(address, str) or not address:
             raise ValueError("invalid terminal address")
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise SystemExit(f"hc run printed no terminal address ({error}); a child may be running, so do not "
-                         f"retry the launch. Find terminal {name!r} with hc ls."
-                         + (f" Wave reference retained for {receipt}" if wave else f" Output: {stdout[:200]!r}")) from None
+                         f"retry the launch. Find terminal {name!r} with hc ls. Output: {stdout[:200]!r}") from None
     try:
         terminal, lookup_error = hc_json("get", address, timeout=LAUNCH_LOOKUP_SECONDS), None
         if not isinstance(terminal, dict) or not isinstance(terminal.get("created_ms"), int):
@@ -1536,12 +1177,6 @@ def launch_child(args, wave_path=None, wave=None, pinned_startup=None):
         run["trust_hooks"] = True
     if lookup_error is not None:
         run["launched_ms"] = launched_ms
-    if wave:
-        run.update(wave=str(wave_path), wave_trusted_at_start=pinned_startup)
-    elif versions:
-        run["plugin_versions"] = versions
-        if guard_enabled_at_launch is not None:
-            run["shared_guard_enabled_at_launch"] = guard_enabled_at_launch
     if title:
         run["title"] = title
     run.update(launch_policy)
@@ -1886,77 +1521,6 @@ def send(args):
         send_task(args, run_path)
 
 
-def verify_pinned_delivery(run, terminal):
-    labels = terminal.get("labels") or {}
-    if not run or not run.get("wave"):
-        if pinned_wave.WAVE_LABEL in labels:
-            raise SystemExit("pinned task withheld; supply its launch receipt with --run")
-        return
-    try:
-        path = pinned_wave.wave_path(run["wave"])
-        wave = pinned_wave.read_wave(path)
-        argv = (terminal.get("foreground") or {}).get("argv") or []
-        if (wave.get("released") or labels.get(pinned_wave.WAVE_LABEL) != wave["market"]
-                or not argv or not Path(argv[0]).is_absolute() or Path(argv[0]).resolve() != Path(wave["binary"])
-                or "--no-daemon" not in argv or "--dangerously-bypass-hook-trust" in argv
-                or (terminal.get("status") or {}).get("app") != "codex"):
-            raise pinned_wave.PinError("Herdr could not confirm the isolated Codex process")
-        if run.get("wave_trusted_at_start") is not True:
-            raise pinned_wave.PinError("review each required hook natively, then close and relaunch this idle child")
-        pinned_wave.ensure_shared_guards_are_preserved(codex_home())
-        if not pinned_wave.verify(path, wave, Path(run["cwd"])):
-            raise pinned_wave.PinError("required Codex hooks lack native trust")
-    except PIN_ERRORS as error:
-        raise SystemExit(f"{run['address']}: pinned task withheld; {error}") from None
-
-
-def require_shared_guard(run, terminal):
-    versions = installed_plugin_versions()
-    started = (run or {}).get("plugin_versions") or {}
-    dev = versions.get("dev")
-    if not dev:
-        return
-    manifest = plugin_cache() / "dev" / dev / pinned_wave.MANIFEST
-    try:
-        installed = pinned_wave.read_json(manifest)
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError) as error:
-        raise SystemExit(f"task withheld; can't read the installed dev plugin manifest: {error}") from None
-    if "hooks" in installed:
-        return
-    if "guard" not in versions or (started and "guard" not in started):
-        raise SystemExit("task withheld; install guard@kadragon, restart the idle Codex child, and review its hooks")
-    if ("guard" in started and not (plugin_cache() / "guard" / started["guard"]).is_dir()
-            or (run or {}).get("shared_guard_enabled_at_launch") is False):
-        raise SystemExit("task withheld; enable guard@kadragon, restart the idle Codex child, and review its hooks")
-
-    # Starting an app server here could refresh the cache used by live children.
-    target = ((terminal.get("foreground") or {}).get("cwd") or (run or {}).get("cwd")
-              or terminal.get("cwd"))
-    if not target:
-        raise SystemExit("task withheld; cannot locate the target directory to verify guard@kadragon")
-    try:
-        cwd = Path(target).resolve(strict=True)
-        enabled = shared_codex.guard_enabled(codex_home(), cwd)
-    except (OSError, ValueError, TypeError, AttributeError) as error:
-        raise SystemExit(f"task withheld; cannot verify guard@kadragon settings: {error}") from None
-    if not enabled:
-        raise SystemExit("task withheld; enable guard@kadragon, restart the idle Codex child, and review its hooks")
-
-
-def verify_delivery_turn(run, terminal):
-    verify_pinned_delivery(run, terminal)
-    if not run or not run.get("wave"):
-        require_shared_guard(run, terminal)
-    else:
-        current = hc_json("get", run["address"])
-        verify_terminal(run, current)
-        if current["state"] != "live" or any(current.get(key) != terminal.get(key)
-                                             for key in ("turn", "status", "foreground")):
-            raise SystemExit(f"{run['address']}: pinned task withheld; the terminal changed during verification")
-
-
 def send_task(args, run_path):
     address = args.address
     if not args.message.strip():
@@ -2010,7 +1574,7 @@ def send_task(args, run_path):
     startup_page_count = None
     saw_bypass_notice = False
     saw_startup_notice = False
-    trust_startup = bool(run and not run.get("wave") and run.get("trust_hooks") is True and run["sent"] is False)
+    trust_startup = bool(run and run.get("trust_hooks") is True and run["sent"] is False)
     warning_owner = run
     warning_withheld = f"{address}: task withheld; inspect the Codex warning with F2"
     dismissed_warning_turn = None
@@ -2198,7 +1762,6 @@ def send_task(args, run_path):
                 raise SystemExit(f"{address}: task withheld; no clear Codex input line (check dialogs or drafts)")
             time.sleep(SCREEN_POLL_SECONDS)
 
-        verify_delivery_turn(run, terminal)
         message = args.message
         if run:
             if standalone_hub_review(message, run.get("handoff", {})):
@@ -2302,8 +1865,6 @@ def send_task(args, run_path):
                 matches_paste = screen == "paste" or (screen == "collapsed" and not send_failed)
                 idle_paste = (status == "idle" or (continuation and status == "done")) and matches_paste
                 if idle_paste and previous_idle_paste and not retried_enter:
-                    if run and run.get("wave"):
-                        verify_delivery_turn(run, terminal)
                     hc_json("keys", address, "enter")
                     retried_enter = saw_trace = True
                 if time.monotonic() >= deadline:
@@ -2340,8 +1901,6 @@ def send_task(args, run_path):
 
         for attempt in range(2):
             if attempt:
-                if run and run.get("wave"):
-                    verify_delivery_turn(run, terminal)
                 if run and run["send_acknowledged"]:
                     run["send_acknowledged"] = False
                     run.pop("send_acknowledged_ms", None)
@@ -2384,13 +1943,12 @@ def collect(args):
     if force and not args.close:
         raise SystemExit("--force requires --close")
     with lock_run(path) if args.close else nullcontext():
-        report = collect_result(path, args.close, force, getattr(args, "stall_minutes", STALL_MINUTES),
-                                warn_drift=not getattr(args, "brief", False))
+        report = collect_result(path, args.close, force, getattr(args, "stall_minutes", STALL_MINUTES))
     print(brief_report(report) if getattr(args, "brief", False) else json.dumps(report, ensure_ascii=False))
 
 
 def watch_stop_reason(report):
-    return report["stop_reason"] or ("plugin_drift" if report.get("plugin_drift") else None)
+    return report["stop_reason"]
 
 
 def brief_report(report, *, outcome=None):
@@ -2474,7 +2032,7 @@ def wait(args):
             next_pending = []
             working = None
             for path in pending:
-                report = collect_result(path, False, False, args.stall_minutes, warn_drift=False, deadline=deadline)
+                report = collect_result(path, False, False, args.stall_minutes, deadline=deadline)
                 outcome = reached_outcome(report, args.until)
                 if outcome == "stop":
                     remaining_wait(deadline)
@@ -2586,9 +2144,8 @@ def last_commit_ms(cwd, *, deadline=None):
         return 0
 
 
-def child_stop_reason(terminal, run, result, written, stall_minutes, drift=((), ()), *, deadline=None):
+def child_stop_reason(terminal, run, result, written, stall_minutes, *, deadline=None):
     """Return a one-line diagnosis and the number of extra screen reads."""
-    changed, removed = drift
     facts = terminal.get("status") or {}
     state = facts.get("state")
     if terminal["state"] == "finished":
@@ -2603,9 +2160,6 @@ def child_stop_reason(terminal, run, result, written, stall_minutes, drift=((), 
     status = result["status"] if result else None
     if status in {"done", "merged"} and state == "done":
         return None, 0
-    # The child's hooks point into a plugin version directory a marketplace update deleted.
-    if removed:
-        return STOP_HOOKS, 0
 
     stale = False
     track_idle = state in {"idle", "done"} and status not in {"ready", "blocked"}
@@ -2617,7 +2171,7 @@ def child_stop_reason(terminal, run, result, written, stall_minutes, drift=((), 
             cwd = ((worktree if isinstance(worktree, str) else None)
                    or (terminal.get("foreground") or {}).get("cwd") or terminal.get("cwd"))
             stale = last_commit_ms(cwd, deadline=deadline) <= cutoff_ms
-    if not stale and not changed and state not in {"blocked", "error", "idle", "done"}:
+    if not stale and state not in {"blocked", "error", "idle", "done"}:
         return None, 0
     try:
         timeout = min(2, remaining_wait(deadline)) if deadline is not None else 2
@@ -2704,7 +2258,7 @@ def confirm_ready_merge(path, result, *, allow_recorded_merge=True):
     return "merged"
 
 
-def collect_result(path, close, force, stall_minutes, *, warn_drift=True, deadline=None):
+def collect_result(path, close, force, stall_minutes, *, deadline=None):
     run = load_run(path)
     try:
         result, written = current_result(path, run)
@@ -2732,25 +2286,6 @@ def collect_result(path, close, force, stall_minutes, *, warn_drift=True, deadli
     finished = terminal["state"] == "finished"
     closed = {}
     reason, reads = None, 0
-    changed, removed = [], []
-    cache_drift = None
-    if run["cli"] == "codex" and not finished:
-        if run.get("wave"):
-            try:
-                wave_path = pinned_wave.wave_path(run["wave"])
-                wave = pinned_wave.read_wave(wave_path)
-                pinned_wave.verify_files(wave_path, wave, check_binary=False)
-            except PIN_ERRORS as error:
-                changed = removed = [f"pinned wave unverifiable: {error}"]
-        else:
-            changed, removed = plugin_drift(run)
-            if removed:
-                cache_drift = STOP_HOOKS
-            elif changed:
-                cache_drift = "plugin_drift"
-    if changed and warn_drift:
-        print(f"{run['address']}: Codex plugin changed since launch ({', '.join(changed)}); "
-              "stop the child before its next Git write", file=sys.stderr)
     if close:
         ready = False
         if not force and result and (finished or status in {"idle", "done"}):
@@ -2782,9 +2317,7 @@ def collect_result(path, close, force, stall_minutes, *, warn_drift=True, deadli
             final = ready or (result_status in {"done", "merged"} and status == "done")
             closed_reason = "final_result" if final else None
             if status in {"idle", "done"} and result_status in {"done", "merged", "ready"} and run["cli"] == "codex":
-                if cache_drift:
-                    closed_reason = cache_drift
-                elif not final:
+                if not final:
                     reads = 1
                     if recent_missing_codex_hook(run["address"]):
                         current = hc_json("get", run["address"])
@@ -2804,13 +2337,12 @@ def collect_result(path, close, force, stall_minutes, *, warn_drift=True, deadli
         mark_timing(path, "closed_ms")
         write_json(path, {**run, **closed})
     else:
-        reason, reads = child_stop_reason(terminal, run, result, written, stall_minutes, (changed, removed),
-                                          deadline=deadline)
+        reason, reads = child_stop_reason(terminal, run, result, written, stall_minutes, deadline=deadline)
     return {"address": run["address"], "status": status, "state": terminal["state"],
                       "result": result, "stop_reason": reason, "timing": timing_report(path, result),
                       "scope_decision_categories": repeated_review_categories(result), "closed": close,
                       "screen_reads": run["screen_reads"], "collect_screen_reads": reads,
-                      **({"plugin_drift": changed} if changed else {}), **closed}
+                      **closed}
 
 
 def warn_stale_local_base(repo):
@@ -3078,24 +2610,10 @@ def main(argv):
     launch_parser.add_argument("--task", help="send the first Codex task after launch")
     launch_parser.add_argument("--trust-hooks", action="store_true",
                                help="bypass persisted hook trust for this Herdr Codex launch (explicit authorization)")
-    launch_parser.add_argument("--wave", help="verified Codex wave receipt from dispatch pin")
     launch_parser.add_argument("--keep-connectors", action="store_true")
     launch_parser.add_argument("--dry-run", action="store_true")
     launch_parser.add_argument("message", nargs="?")
     launch_parser.set_defaults(func=launch)
-    prepare_parser = sub.add_parser("prepare-codex", help="prepare the shared Codex plugin cache")
-    prepare_parser.add_argument("--repo", required=True, help="agent-toolkit checkout")
-    prepare_parser.add_argument("--cwd", required=True, help="target directory for hook discovery and warm-up")
-    prepare_parser.add_argument("--parent", help="Herdr address of the home session")
-    prepare_parser.set_defaults(func=prepare_codex)
-    pin_parser = sub.add_parser("pin", help="create a verified private Codex wave from an agent-toolkit commit")
-    pin_parser.add_argument("--repo", required=True)
-    pin_parser.add_argument("--commit", required=True)
-    pin_parser.add_argument("--codex", required=True, help="absolute path to the native Codex executable")
-    pin_parser.set_defaults(func=pin)
-    release_parser = sub.add_parser("release", help="remove a verified Codex wave after closing its children")
-    release_parser.add_argument("wave")
-    release_parser.set_defaults(func=release)
     send_parser = sub.add_parser("send")
     send_parser.add_argument("address")
     send_parser.add_argument("message")

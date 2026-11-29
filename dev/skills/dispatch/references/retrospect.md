@@ -20,7 +20,7 @@ Signals worth checking:
 - stalls, stall probes, or `peek` needed to find out what a child was doing;
 - send retries, unconfirmed sends, resends;
 - relaunches and escalations;
-- `hooks_broken` or `plugin_drift`;
+- `hooks_broken`;
 - manual `hc keys` workarounds beyond the documented trust-dialog answer;
 - held or withheld launches and deliveries;
 - launcher validation errors that blocked a correct launch;
