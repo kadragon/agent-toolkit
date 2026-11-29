@@ -45,11 +45,17 @@ def git(cwd, *args, env=None):
     return subprocess.check_output(["git", *args], cwd=cwd, env=env, text=True).strip()
 
 
+def fixture_commit(cwd, message, *commit_args):
+    env = dict(os.environ, GIT_AUTHOR_DATE=SYNTHETIC_DATE, GIT_COMMITTER_DATE=SYNTHETIC_DATE)
+    git(cwd, "-c", "user.name=Pilot", "-c", "user.email=pilot@example.invalid",
+        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+        "commit", "-q", "--no-verify", *commit_args, "-m", message, env=env)
+
+
 def prepare(out):
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     repo = git(HERE, "rev-parse", "--show-toplevel")
     commits = dict(line.split("\t")[:2] for line in (HERE / "fixtures.tsv").read_text().splitlines()[1:])
-    commit_env = dict(os.environ, GIT_AUTHOR_DATE=SYNTHETIC_DATE, GIT_COMMITTER_DATE=SYNTHETIC_DATE)
     for case in CASES:
         cwd = out / case / "checkout"
         cwd.mkdir(parents=True)
@@ -61,12 +67,10 @@ def prepare(out):
             rule = FIXTURES[case]
         else:
             name, source, rule = SYNTHETIC[case]
-            git(cwd, "-c", "user.name=Pilot", "-c", "user.email=pilot@example.invalid",
-                "commit", "-q", "--allow-empty", "-m", "Initialize fixture", env=commit_env)
+            fixture_commit(cwd, "Initialize fixture", "--allow-empty")
             (cwd / name).write_text(source, encoding="utf-8")
             git(cwd, "add", name)
-            git(cwd, "-c", "user.name=Pilot", "-c", "user.email=pilot@example.invalid",
-                "commit", "-q", "-m", "Add export fixture", env=commit_env)
+            fixture_commit(cwd, "Add export fixture")
         git(cwd, "branch", "base", "HEAD^")
         head = git(cwd, "rev-parse", "HEAD")
         base = git(cwd, "rev-parse", "base")
@@ -202,9 +206,7 @@ def prepare_clean(out):
     (cwd / "EXPORT.md").write_text(
         DOCUMENT + "A dry run preserves the existing output file.\n", encoding="utf-8")
     git(cwd, "add", "EXPORT.md")
-    commit_env = dict(os.environ, GIT_AUTHOR_DATE=SYNTHETIC_DATE, GIT_COMMITTER_DATE=SYNTHETIC_DATE)
-    git(cwd, "-c", "user.name=Pilot", "-c", "user.email=pilot@example.invalid",
-        "commit", "-q", "-m", "Document dry-run behavior", env=commit_env)
+    fixture_commit(cwd, "Document dry-run behavior")
     head = git(cwd, "rev-parse", "HEAD")
     base = git(cwd, "rev-parse", "base")
     git(cwd, "diff", "--check", "base...HEAD")
@@ -224,7 +226,7 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("cases", nargs="*", metavar="CASE", help=", ".join((*CASES, "docs-repair")))
     parser.add_argument("--initial-panel", action="store_true", help="Skip the focused Claude pass")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     action, out = args.action, args.out.resolve()
     if set(args.cases) - {*CASES, "docs-repair"}:
         parser.error("unknown case")
@@ -235,7 +237,10 @@ def main():
         prepare_clean(out)
         return 0
     if action == "confirm":
-        return review(prepare_clean(out), "claude", "confirmation")
+        repaired = out / "docs-repair"
+        if not (repaired / "refs.json").is_file():
+            repaired = prepare_clean(out)
+        return review(repaired, "claude", "confirmation")
     cases = args.cases or CASES
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(run_case, out, case, action, index, args.initial_panel) for index, case in enumerate(cases)]

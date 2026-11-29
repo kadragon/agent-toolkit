@@ -46,10 +46,11 @@ from the candidate's prose allowlist.
    failure. Use 60 seconds as a trial cutoff for a pending first reviewer. At cutoff, start the
    other slots and retain the late result for reclaim. A known outage before launch goes straight
    to the available panel. The 60-second cutoff is a replay parameter.
-3. A completed, clean first review with all criteria evidenced would permit stopping additional
-   launches in the hypothetical policy. CI, verification, and current-head checks are still
-   required. Review output on a prior head provides no clearance for a repaired head.
-4. Current production required-source rules apply throughout. A missing or invalid required
+3. A completed, clean first review with all criteria evidenced ends the shadow measurement.
+   Its call count assumes a hypothetical future policy requiring only the first source on
+   that branch. Under current rules, the experiment still launches the full panel and cannot
+   use the simulated stop as merge evidence. CI, verification, and current-head checks apply.
+4. A prior head supplies no clearance for a repaired head. A missing or invalid required
    source blocks readiness. A current-head Antigravity quota result can waive that slot only
    with complete Claude and Codex reviews and passing CI on that head. Finding discovery,
    a provider failure, and permission to merge are separate observations.
@@ -72,6 +73,7 @@ python3 "$runner" agy "$pilot_dir" f02 f07 f08 docs docs-repair
 Provider commands can run independently after preparation. Each writes the pinned refs, raw
 response, launcher findings, stderr, exit, and duration under the pilot directory. Score
 findings by the failure mechanism and location using the [gold list](README.md#fixtures).
+Use a new output directory for a repeated call to preserve its earlier result.
 The seeded CRLF, exact-match, and push/commit stdout failures were reproduced off the pinned
 heads with disposable files, transcript directories, and a local bare Git remote. The omitted
 and restored prose guarantees were checked against the supplied contract.
