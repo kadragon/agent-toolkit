@@ -165,12 +165,14 @@ Verify the enabled hook sources and commands and get explicit authorization for 
 The flag runs enabled hooks without requiring persisted trust for this process and does not
 save approval. Repository trust, hook failures, plugin cache checks and delivery checks still apply.
 On the first send for a verified opt-in receipt, dispatch opens the warning viewer with F2
-and reads each page in order. It recognizes these native Startup notices:
+and reads each page in order. It recognizes these native notices:
 
 - The `--dangerously-bypass-hook-trust` notice that enabled hooks may run without review.
 - The `Under-development features enabled:` notice, with the feature list and the
   `suppress_unstable_features_warning = true` setting in the Codex config path. Dispatch checks
   the full message template.
+- The weekly-limit notice labeled `Warning`, which reports the remaining quota threshold
+  and directs the user to `/status`.
 
 Dispatch closes the viewer with Esc only after recognizing every page and finding the bypass
 notice. It then rechecks the composer and waits for an idle terminal before sending. An
