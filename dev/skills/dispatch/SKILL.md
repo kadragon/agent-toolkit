@@ -1,6 +1,6 @@
 ---
 name: dispatch
-version: 3.16.0
+version: 4.0.0
 description: >-
   Dispatch work from a home repo to a child Codex or Claude Code session in another repo listed in
   the home's repos/*.md, using Herdr (`hc run`). Use when the user asks to
@@ -98,8 +98,7 @@ python3 -I "<dispatch>/scripts/dispatch.py" route --tier mid --task-effort mediu
 - For a top-tier exception under Codex bias, pass `--bias-exception` with the applicable category,
   optionally followed by `: detail`. The usual categories are `unknown-cause debugging`,
   `open grill/spec`, `security`, `auth`, `data migration`, `production DB` and `deploy`. With
-  expiring passes, use `production DB` or `deploy`. For a [shared-cache hold](references/codex-readiness.md#before-a-shared-cache-codex-wave),
-  follow that procedure and pass `--cwd` with the target repo path when requesting a Claude fallback.
+  expiring passes, use `production DB` or `deploy`.
 - When a child stalls, gets its change sent back, or turns out wrong, read
   `references/escalation.md`. On later phases pass the latest escalated pair as
   `--floor FAMILY EFFORT`. Effort stays fixed for each session.

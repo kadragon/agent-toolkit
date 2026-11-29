@@ -54,7 +54,7 @@ def model_cli(model):
     return FAMILIES.get(name)
 
 
-def select(args, bias, category, shared_cache_hold):
+def select(args, bias, category):
     tier = args.tier
     effort = args.task_effort
     floor_cli = None
@@ -73,11 +73,11 @@ def select(args, bias, category, shared_cache_hold):
         raise SystemExit("supply --cli when pinning an unrecognized model")
 
     preferred = bias if bias != "none" else DEFAULT_CLI[tier]
-    if category == shared_cache_hold or (bias == "codex" and tier == "top" and category):
+    if bias == "codex" and tier == "top" and category:
         preferred = "claude"
     cli = args.cli or pinned_cli or floor_cli or preferred
     if args.reserved_wave:
-        if (args.cli or pinned_cli or floor_cli or category == shared_cache_hold) and cli != "codex":
+        if (args.cli or pinned_cli or floor_cli) and cli != "codex":
             raise SystemExit("reserved queue waves require a Codex route")
         cli = "codex"
 
