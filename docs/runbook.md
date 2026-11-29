@@ -22,12 +22,15 @@ claude plugin install ./mods   # Claude Code only; needs a build with function h
 To try a mod without installing it: `claude --plugin-dir ./mods` loads it for that session and
 reloads on save.
 
-### Codex Plugin Install
+### Codex Skill Links
+
+Link a dedicated clone's skills (on the default branch, not this development checkout) into
+`~/.agents/skills` under bare names; hooks and the loop are in the README's *Codex* section.
+Move a copied skill directory of the same name out of `~/.agents/skills` first.
 
 ```bash
-codex plugin add dev@kadragon
-codex plugin add prod@kadragon
-codex plugin add guard@kadragon
+CLONE="<absolute path of the dedicated clone>"
+mkdir -p ~/.agents/skills && for dir in "$CLONE"/dev/skills/*/ "$CLONE"/prod/skills/*/; do ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"; done
 ```
 
 ## Validate

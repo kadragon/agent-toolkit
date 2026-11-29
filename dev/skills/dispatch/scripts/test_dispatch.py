@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from threading import Event
@@ -17,11 +17,8 @@ from types import SimpleNamespace
 from unittest.mock import ANY, call, patch
 
 import phase_timing
-import pinned_wave
-import shared_codex
 from dispatch import (
     DEFAULT_GIT_LIMITS,
-    LAUNCH_LOOKUP_SECONDS,
     POST_SEND_SETTLE_SECONDS,
     QUEUE_BACKEND,
     STANDING_REVIEW_TRANSFER,
@@ -43,9 +40,7 @@ from dispatch import (
     pick,
     pre_merge_resume,
     pre_merge_stop,
-    prepare_codex,
     reached_outcome,
-    release,
     report_instruction,
     report_review,
     requires_review_sources,
@@ -57,8 +52,6 @@ from dispatch import (
     timing,
     transcript_echoed,
     transcript_offset,
-    verify_delivery_turn,
-    verify_pinned_delivery,
     verify_terminal,
     wait,
     write_json,
@@ -629,11 +622,9 @@ class DispatchReceiptTests(DispatchTestCase):
             owner = {"address": "t6", "state": "live", "cwd": str(home.parent)}
             live_owner = {**owner, "foreground": {"cwd": str(home)}}
             child = SimpleNamespace(stdout=json.dumps(self.TERMINAL))
-            sibling = {"address": "t9", "state": "live", "parent": "t6"}
-            calls = [{"terminals": [owner, sibling]}, live_owner, {"terminals": [sibling]}, self.TERMINAL]
+            calls = [{"terminals": [owner]}, live_owner, self.TERMINAL]
             with (
                 patch("dispatch.Path.cwd", return_value=home),
-                patch("dispatch.verify_shared_cache_versions") as verify_versions,
                 patch("dispatch.hc_json", side_effect=calls),
                 patch("dispatch.subprocess.run", return_value=child) as run,
                 patch("dispatch.tempfile.mkdtemp", return_value=directory),
@@ -641,13 +632,11 @@ class DispatchReceiptTests(DispatchTestCase):
                 patch("builtins.print") as output,
             ):
                 launch(args)
-            verify_versions.assert_called_once()
             git_call, launch_call = run.call_args_list
             self.assertEqual(git_call.args[0][0], "git")
             argv = launch_call.args[0]
             self.assertEqual(argv[:3], ["hc", "run", "--bg"])
             self.assertIn("--no-notify", argv)
-            self.assertTrue(any(arg.startswith(f"{shared_codex.LABEL}=") for arg in argv))
             self.assertEqual(argv[argv.index("--parent") + 1], "t6")
             self.assertIn("--dangerously-bypass-hook-trust", argv[argv.index("codex") + 1:])
             payload = json.loads(output.call_args.args[0])
@@ -745,7 +734,7 @@ class DispatchReceiptTests(DispatchTestCase):
                      "foreground": {"cwd": str(Path.cwd())}}
             child = SimpleNamespace(stdout=json.dumps(self.TERMINAL))
             with (
-                patch("dispatch.hc_json", side_effect=[{"terminals": [owner]}, owner, {"terminals": []}, self.TERMINAL]),
+                patch("dispatch.hc_json", side_effect=[{"terminals": [owner]}, owner, self.TERMINAL]),
                 patch("dispatch.subprocess.run", return_value=child) as run,
                 patch("dispatch.tempfile.mkdtemp", return_value=directory),
                 patch("dispatch.send"),
@@ -1006,91 +995,6 @@ class DispatchReceiptTests(DispatchTestCase):
                         call("get", "t7"), call("kill", "t7"), call("get", "t7", timeout=ANY), call("rm", "t7"),
                     ])
                     self.assertEqual(json.loads(receipt.read_text(encoding="utf-8"))["closed_reason"], "final_result")
-
-    def test_collect_close_after_drift(self):
-        change = ["dev 5.0.1 -> 5.0.4"]
-        head = "a" * 40
-        composer = "\n\n› Ask Codex to do anything"
-        missing_hook = "• Hook failed\n  └ failed to spawn hook (os error 2)"
-        cases = (
-            ("idle", "ready", change, ["dev"], None, None, "hooks_broken"),
-            ("idle", "ready", change, [], None, None, "plugin_drift"),
-            ("idle", "ready", [], [], missing_hook + composer, ("idle", 10), "hooks_broken"),
-            ("idle", "ready", [], [], missing_hook + composer, ("working", 11), None),
-            ("idle", "ready", [], [], missing_hook + composer, ("idle", 12), None),
-            ("idle", "ready", [], [], missing_hook + "\n\n• Review finished" + composer, None, None),
-            ("idle", "ready", [], [], "• Hook failed\n  └ hook exited 1" + composer, None, None),
-            ("done", "merged", change, ["dev"], None, None, "hooks_broken"),
-            ("working", "ready", change, ["dev"], None, None, None),
-            ("idle", "working", change, ["dev"], None, None, None),
-            ("idle", None, change, ["dev"], None, None, None),
-        )
-        for state, status, changed, removed, screen, next_state, reason in cases:
-            with self.subTest(state=state, result=status, screen=screen, next_state=next_state, reason=reason), \
-                 tempfile.TemporaryDirectory() as directory:
-                receipt = Path(directory) / "run.json"
-                write_json(receipt, self.RECEIPT)
-                if status:
-                    write_json(receipt.with_name("result.json"), {
-                        "status": status, "phase": "review", "summary": "Review result", "head": head,
-                        "review": {"head": head, "status": "passed", "sources": ["codex"]},
-                    })
-                terminal = {**self.TERMINAL, "status": {"state": state}, "status_ms": 10}
-                replies = [terminal]
-                calls = [call("get", "t7")]
-                if screen:
-                    replies.append({"how": "screen", "text": screen})
-                    calls.append(call("read", "--lines", "0", "t7", timeout=ANY))
-                if next_state:
-                    current_state, status_ms = next_state
-                    replies.append({**terminal, "status": {"state": current_state}, "status_ms": status_ms})
-                    calls.append(call("get", "t7"))
-                if reason or screen:
-                    replies.extend([{}, {**terminal, "state": "finished"}, {}])
-                if reason:
-                    calls.extend([call("kill", "t7"), call("get", "t7", timeout=ANY), call("rm", "t7")])
-                output = StringIO()
-                with (
-                    patch("dispatch.plugin_drift", return_value=(changed, removed)),
-                    patch("dispatch.hc_json", side_effect=replies) as hc,
-                    redirect_stderr(StringIO()),
-                    redirect_stdout(output),
-                ):
-                    if reason:
-                        try:
-                            collect(SimpleNamespace(run=receipt, close=True))
-                        except SystemExit as error:
-                            self.fail(str(error))
-                        self.assertEqual(json.loads(output.getvalue())["closed_reason"], reason)
-                    else:
-                        with self.assertRaisesRegex(SystemExit, "left intact"):
-                            collect(SimpleNamespace(run=receipt, close=True))
-                    self.assertEqual(hc.call_args_list, calls)
-                self.assertEqual(json.loads(receipt.read_text(encoding="utf-8")).get("closed_reason"), reason)
-
-    def test_collect_close_does_not_treat_unverifiable_wave_as_drift(self):
-        terminal = {**self.TERMINAL, "status": {"state": "idle"}}
-        screen = {"how": "screen", "text": "› Ask Codex to do anything"}
-        head = "a" * 40
-        with tempfile.TemporaryDirectory() as directory:
-            receipt = Path(directory) / "run.json"
-            write_json(receipt, {**self.RECEIPT, "wave": str(Path(directory) / "wave.json")})
-            write_json(receipt.with_name("result.json"), {
-                "status": "ready", "phase": "review", "summary": "Review result", "head": head,
-                "review": {"head": head, "status": "passed", "sources": ["codex"]},
-            })
-            with (
-                patch("dispatch.pinned_wave.wave_path", return_value=Path(directory) / "wave.json"),
-                patch("dispatch.pinned_wave.read_wave", side_effect=OSError("unreadable wave")),
-                patch("dispatch.hc_json", side_effect=[terminal, screen, {**terminal, "state": "finished"}, {}]) as hc,
-                redirect_stderr(StringIO()),
-            ):
-                with self.assertRaisesRegex(SystemExit, "left intact"):
-                    collect(SimpleNamespace(run=receipt, close=True))
-            self.assertEqual(hc.call_args_list, [
-                call("get", "t7"), call("read", "--lines", "0", "t7", timeout=ANY),
-            ])
-            self.assertNotIn("closed_reason", json.loads(receipt.read_text(encoding="utf-8")))
 
     def test_collect_blocks_readiness_and_warns_on_completion_when_required_sources_are_missing(self):
         terminal = {**self.TERMINAL, "status": {"state": "done"}}
@@ -1745,43 +1649,6 @@ class DispatchReceiptTests(DispatchTestCase):
                     report, _ = self.collect_report(directory, {"state": "idle"}, screen=screen)
                     self.assertEqual(report["stop_reason"], expected)
 
-    def test_collect_flags_a_child_whose_plugin_directory_was_removed(self):
-        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as home:
-            cache = Path(home) / "plugins" / "cache" / "kadragon"
-            (cache / "dev" / "4.12.23").mkdir(parents=True)
-            (cache / "prod" / "3.2.17").mkdir(parents=True)
-            started = {"plugin_versions": {"dev": "4.12.23", "prod": "3.2.17"}}
-            working = {"state": "working"}
-            with patch.dict(os.environ, {"CODEX_HOME": home}):
-                with redirect_stderr(StringIO()) as err:
-                    report, calls = self.collect_report(directory, working, receipt_fields=started)
-                self.assertIsNone(report["stop_reason"])
-                self.assertNotIn("plugin_drift", report)
-                self.assertEqual(calls, [call("get", "t7")])
-                self.assertEqual(err.getvalue(), "")
-
-                (cache / "dev" / "4.12.24").mkdir()
-                with redirect_stderr(StringIO()) as err:
-                    report, calls = self.collect_report(directory, working, receipt_fields=started,
-                                                        screen="• Working (1m)")
-                self.assertIsNone(report["stop_reason"])
-                self.assertEqual(report["plugin_drift"], ["dev 4.12.23 -> 4.12.24"])
-                self.assertEqual(calls[1:], [call("read", "--lines", "0", "t7", timeout=ANY)])
-                self.assertIn("stop the child before its next Git write", err.getvalue())
-
-                (cache / "dev" / "4.12.23").rmdir()
-                with redirect_stderr(StringIO()) as err:
-                    report, calls = self.collect_report(directory, working, receipt_fields=started)
-                self.assertEqual(report["stop_reason"], "hooks_broken")
-                self.assertEqual(calls, [call("get", "t7")])
-                self.assertIn("dev 4.12.23 -> 4.12.24", err.getvalue())
-
-                with redirect_stderr(StringIO()):
-                    report, _ = self.collect_report(
-                        directory, {"state": "done"}, receipt_fields=started,
-                        result={"status": "merged", "phase": "merge", "summary": "Merged"})
-                self.assertIsNone(report["stop_reason"])
-
     def test_collect_scopes_codex_hook_failures_to_the_current_turn(self):
         failure = "• Hook failed\n  └ plugin contents changed; hook approval required"
         old_turn = f"› First task\n\n{failure}\n\n› Next task"
@@ -1807,171 +1674,11 @@ class DispatchReceiptTests(DispatchTestCase):
             (f"› Next task\n\n{failure}\n\n{branch_draft}{ide_context}{warning}", "hooks_broken"),
             (f"{failure}\n\n{composer}", "hooks_broken"),
         )
-        with tempfile.TemporaryDirectory() as directory, \
-             patch("dispatch.plugin_drift", return_value=(["dev old -> new"], [])), redirect_stderr(StringIO()):
+        with tempfile.TemporaryDirectory() as directory:
             for screen, reason in cases:
                 with self.subTest(screen=screen):
-                    report, _ = self.collect_report(directory, {"state": "working"}, screen=screen)
+                    report, _ = self.collect_report(directory, {"state": "idle"}, screen=screen)
                     self.assertEqual(report["stop_reason"], reason)
-
-    def test_another_home_cannot_launch_into_an_unpinned_shared_codex_wave(self):
-        args = self.launch_args(Path.cwd(), parent="t8")
-        owner = {"address": "t8", "state": "live", "cwd": str(Path.cwd())}
-        first_home_child = {"address": "t7", "state": "live", "parent": "t6"}
-        with patch("dispatch.hc_json", side_effect=[
-            {"terminals": [owner, first_home_child]}, owner, {"terminals": [first_home_child]},
-        ]) as hc, patch("dispatch.subprocess.run") as run:
-            with self.assertRaisesRegex(SystemExit, r"live wave uses this cache \(t7\)"):
-                launch(args)
-        self.assertEqual(hc.call_args.args[:2], ("ls", "--label"))
-        self.assertTrue(hc.call_args.args[2].startswith(f"{shared_codex.LABEL}="))
-        self.assertTrue(all(entry.args[0][0] != "hc" for entry in run.call_args_list))
-
-    def test_same_home_launch_checks_the_fresh_remote_versions(self):
-        owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}
-        sibling = {"address": "t7", "state": "live", "parent": "t6"}
-        versions = {"guard": "1.0.0"}
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
-            with (
-                patch.dict(os.environ, {"CODEX_HOME": directory}),
-                patch("dispatch.hc_json", side_effect=[
-                    {"terminals": [owner, sibling]}, owner, {"terminals": [sibling]},
-                ]),
-                patch("dispatch.installed_plugin_versions", return_value=versions),
-                patch("shared_codex.remote_versions", return_value={"guard": "1.1.0"}) as remote,
-                patch("dispatch.subprocess.run") as run,
-            ):
-                with self.assertRaisesRegex(SystemExit, "marketplace versions changed"):
-                    launch(self.launch_args(Path.cwd()))
-            remote.assert_called_once_with(home, versions, None)
-            self.assertTrue(all(entry.args[0][0] != "hc" for entry in run.call_args_list))
-
-    def test_pinned_shared_cache_checks_launch_config_without_snapshot_labels(self):
-        owner = {"address": "t8", "state": "live", "cwd": str(Path.cwd())}
-        child = {"address": "t9", "state": "live", "parent": "t8", "created_ms": 50}
-        versions = {"dev": "5.1.8", "guard": "1.0.2"}
-        pin = "d" * 40
-        source = "https://example.invalid/kadragon.git"
-        for case, live_parent, error in (
-            ("first child", None, None),
-            ("project override", None, "cannot verify project marketplace overrides"),
-            ("foreign child", "t6", None),
-            ("same-home child", "t8", None),
-            ("project override", "t6", "cannot verify project marketplace overrides"),
-            ("project override", "t8", "cannot verify project marketplace overrides"),
-            ("stale checkout", "t6", "installed checkout.*does not match"),
-            ("floating third-party", "t6", "third-party.*not pinned"),
-            ("floating third-party", "t8", "third-party.*not pinned"),
-            ("plugin missing from catalog", "t6", "marketplace versions changed"),
-        ):
-            with self.subTest(case=case, live_parent=live_parent), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory).resolve()
-                home, project = root / "home", root / "project"
-                project.mkdir()
-                checkout = home / ".tmp/marketplaces/kadragon"
-                catalog = checkout / pinned_wave.CATALOG
-                catalog.parent.mkdir(parents=True)
-                write_json(catalog, {"name": "kadragon"})
-                write_json(checkout / ".codex-marketplace-install.json", {
-                    "source_type": "git", "source": source, "ref_name": pin, "sparse_paths": [],
-                    "revision": "a" * 40 if case == "stale checkout" else pin,
-                })
-                config = f'[marketplaces.kadragon]\nsource_type = "git"\nsource = "{source}"\nref = "{pin}"\n'
-                if case == "floating third-party":
-                    config += '[marketplaces.third-party]\nsource_type = "git"\nref = "main"\n'
-                (home / "config.toml").write_text(config, encoding="utf-8")
-                if case == "project override":
-                    (project / ".codex").mkdir()
-                    (project / ".codex/config.toml").write_text(
-                        '[marketplaces.kadragon]\nref = "main"\n', encoding="utf-8",
-                    )
-                write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
-                label = shared_codex.cache_label(home)
-                children = [] if live_parent is None else [
-                    {"address": "t7", "state": "live", "parent": live_parent,
-                     "labels": {shared_codex.LABEL: label.split("=", 1)[1]}},
-                ]
-                expected = {"guard": versions["guard"]} if case == "plugin missing from catalog" else versions
-                with (
-                    patch.dict(os.environ, {"CODEX_HOME": str(home)}),
-                    patch("dispatch.hc_json", side_effect=[
-                        {"terminals": [owner, *children]}, owner, {"terminals": children}, child,
-                    ]) as hc,
-                    patch("dispatch.installed_plugin_versions", return_value=versions),
-                    patch("shared_codex.ensure_commit") as ensure,
-                    patch("shared_codex.remote_versions", return_value=expected) as remote,
-                    patch("dispatch.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(child))) as run,
-                    patch("dispatch.send"),
-                    redirect_stdout(StringIO()) as stdout,
-                ):
-                    args = self.launch_args(project, parent="t8")
-                    if error:
-                        with self.assertRaisesRegex(SystemExit, error):
-                            launch(args)
-                    else:
-                        launch(args)
-
-                starts = [entry.args[0] for entry in run.call_args_list if entry.args[0][:2] == ["hc", "run"]]
-                self.assertEqual(len(starts), 0 if error else 1)
-                if not error:
-                    if children:
-                        ensure.assert_called_once_with(home, pin)
-                        remote.assert_called_once_with(home, versions, pin)
-                    else:
-                        ensure.assert_not_called()
-                        remote.assert_not_called()
-                    self.assertEqual(json.loads(stdout.getvalue())["address"], "t9")
-                    self.assertEqual(
-                        [entry for entry in hc.call_args_list if entry.args[:2] == ("ls", "--label")],
-                        [call("ls", "--label", label, timeout=LAUNCH_LOOKUP_SECONDS)],
-                    )
-                    argv = starts[0]
-                    self.assertEqual([value for flag, value in zip(argv, argv[1:]) if flag == "--label"], [label])
-
-    def test_same_home_launch_warns_when_the_marketplace_is_not_pinned(self):
-        owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd())}
-        sibling = {"address": "t7", "state": "live", "parent": "t6"}
-        versions = {"guard": "1.0.0"}
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            write_json(home / "dispatch-prepared-cache.json", {"repo": str(home), "versions": versions})
-            (home / "config.toml").write_text('[marketplaces.kadragon]\nref = "main"\n', encoding="utf-8")
-            with (
-                patch.dict(os.environ, {"CODEX_HOME": directory}),
-                patch("dispatch.hc_json", side_effect=[
-                    {"terminals": [owner, sibling]}, owner, {"terminals": [sibling]},
-                ]),
-                patch("dispatch.installed_plugin_versions", return_value=versions),
-                patch("shared_codex.remote_versions", return_value={"guard": "1.1.0"}) as remote,
-                patch("dispatch.subprocess.run"), redirect_stderr(StringIO()) as warning,
-            ):
-                with self.assertRaisesRegex(SystemExit, "marketplace versions changed"):
-                    launch(self.launch_args(Path.cwd()))
-            remote.assert_called_once_with(home, versions, None)
-            self.assertIn("not pinned to a commit", warning.getvalue())
-
-    def test_launch_records_the_installed_codex_plugin_versions(self):
-        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as home:
-            cache = Path(home) / "plugins" / "cache" / "kadragon"
-            for version in ("4.12.9", "4.12.23"):
-                (cache / "dev" / version).mkdir(parents=True)
-            (cache / "prod" / "3.2.17").mkdir(parents=True)
-            owner = {"address": "t6", "state": "live", "cwd": str(Path.cwd().parent),
-                     "foreground": {"cwd": str(Path.cwd())}}
-            child = SimpleNamespace(stdout=json.dumps(self.TERMINAL))
-            with (
-                patch.dict(os.environ, {"CODEX_HOME": home}),
-                patch("dispatch.hc_json", side_effect=[{"terminals": [owner]}, owner, {"terminals": []}, self.TERMINAL]),
-                patch("dispatch.subprocess.run", return_value=child),
-                patch("dispatch.tempfile.mkdtemp", return_value=directory),
-                patch("dispatch.send"),
-                patch("builtins.print") as output,
-            ):
-                launch(self.launch_args(directory))
-            receipt = json.loads(Path(json.loads(output.call_args.args[0])["run"]).read_text(encoding="utf-8"))
-            self.assertEqual(receipt["plugin_versions"], {"dev": "4.12.23", "prod": "3.2.17"})
 
     def test_collect_reports_stop_reasons_in_one_line(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2518,8 +2225,7 @@ class CodexModelTests(DispatchTestCase):
                      "foreground": {"cwd": str(Path.cwd())}}
             child = SimpleNamespace(stdout=json.dumps(DispatchReceiptTests.TERMINAL))
             with (
-                patch("dispatch.hc_json", side_effect=[{"terminals": [owner]}, owner, {"terminals": []},
-                                                               DispatchReceiptTests.TERMINAL]),
+                patch("dispatch.hc_json", side_effect=[{"terminals": [owner]}, owner, DispatchReceiptTests.TERMINAL]),
                 patch("dispatch.subprocess.run", return_value=child) as run,
                 patch("dispatch.tempfile.mkdtemp", return_value=directory),
                 patch("dispatch.send"),
@@ -2547,583 +2253,6 @@ class CodexModelTests(DispatchTestCase):
                 hc.assert_not_called()
                 run.assert_not_called()
                 cache.assert_not_called()
-
-
-class SharedGuardMigrationTests(unittest.TestCase):
-    def setUp(self):
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.home)}))
-        self.cache = self.home / "plugins/cache/kadragon"
-        self.manifest = self.cache / "dev/5.0.1" / pinned_wave.MANIFEST
-        self.manifest.parent.mkdir(parents=True)
-        self.manifest.write_text("{}", encoding="utf-8")
-        self.run = {"cwd": str(self.home), "plugin_versions": {"dev": "5.0.1", "guard": "1.0.0"}}
-
-    def test_send_holds_when_dev_has_moved_its_hooks_but_guard_is_missing(self):
-        self.manifest.write_text('{"hooks": "./hooks.json"}', encoding="utf-8")
-        verify_delivery_turn(None, {})
-        self.manifest.write_text("{}", encoding="utf-8")
-        with self.assertRaisesRegex(SystemExit, "install guard@kadragon"):
-            verify_delivery_turn(None, {})
-        (self.cache / "guard/1.0.0").mkdir(parents=True)
-        with self.assertRaisesRegex(SystemExit, "restart the idle Codex child"):
-            verify_delivery_turn({"plugin_versions": {"dev": "5.0.1"}}, {})
-
-    def test_send_reads_guard_activation_without_starting_codex(self):
-        (self.cache / "guard/1.0.0").mkdir(parents=True)
-        user_config = self.home / "config.toml"
-        project_config = self.home / "project/.codex/config.toml"
-        project_config.parent.mkdir(parents=True)
-        terminal = {"foreground": {"cwd": str(project_config.parent.parent)}}
-        enabled = '[plugins."guard@kadragon"]\nenabled = true\n'
-        disabled = enabled.replace("true", "false")
-        with patch("shared_codex.request") as request:
-            user_config.write_text(disabled, encoding="utf-8")
-            with self.assertRaisesRegex(SystemExit, "enable guard@kadragon"):
-                verify_delivery_turn(self.run, terminal)
-            user_config.write_text(enabled, encoding="utf-8")
-            verify_delivery_turn(self.run, terminal)
-            project_config.write_text(disabled, encoding="utf-8")
-            with self.assertRaisesRegex(SystemExit, "enable guard@kadragon"):
-                verify_delivery_turn(self.run, terminal)
-            project_config.unlink()
-            with self.assertRaisesRegex(SystemExit, "restart the idle Codex child"):
-                verify_delivery_turn(dict(self.run, shared_guard_enabled_at_launch=False), terminal)
-            request.assert_not_called()
-
-
-class SharedCodexPreparationTests(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.home = self.root / "codex"
-        self.cache = self.home / "plugins/cache/kadragon/guard"
-        self.binary = str(self.root / "bin" / "codex.cmd")
-        self.enterContext(patch("dispatch.shutil.which", return_value=self.binary))
-        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.home)}))
-        self.args = SimpleNamespace(repo=self.root, cwd=self.root, parent="t6")
-        self.home.mkdir()
-        self.config = self.home / "config.toml"
-        self.write_config('ref = "' + "a" * 40 + '"\n')
-        self.terminal = {"address": "t7", "parent": "t6", "state": "live",
-                         "name": "dispatch-warmup-00112233", "created_ms": 2000}
-        self.events = []
-        self.pins = []
-        self.upgrade_fails = False
-        self.screen = "  Hooks need review"
-        self.screen_updates = []
-        self.native_refresh = False
-        self.guard_enabled = True
-        self.fail_close_get = False
-        self.enterContext(patch("dispatch.WARMUP_SETTLE_SECONDS", 0))
-        self.enterContext(patch("dispatch.secrets.token_hex", return_value="00112233"))
-        self.enterContext(patch("dispatch.time.time_ns", return_value=2_000_000_000))
-
-    def write_config(self, pin=""):
-        self.config.write_text('model = "x"\n\n[marketplaces.kadragon]\nsource_type = "git"\n'
-                               'source = "https://example.test/agent-toolkit.git"\n' + pin
-                               + '\n[plugins."guard@kadragon"]\nenabled = true\n', encoding="utf-8")
-
-    def install(self, version, content):
-        root = self.cache / version
-        (root / "hooks").mkdir(parents=True)
-        (root / ".codex-plugin").mkdir()
-        (root / ".codex-plugin/plugin.json").write_text('{"hooks":"hooks.json"}', encoding="utf-8")
-        (root / "hooks.json").write_text("{}", encoding="utf-8")
-        (root / "hooks/guard.py").write_text(content + "\n", encoding="utf-8")
-
-    def codex(self, argv, **kwargs):
-        if argv[0] == self.binary:
-            self.events.append(argv)
-            self.assertEqual(kwargs["cwd"], self.root)
-            self.pins.append(shared_codex.marketplace_pin(self.home))
-            if self.upgrade_fails:
-                raise subprocess.CalledProcessError(1, argv)
-            self.install("1.1.0", "new guard")
-            shutil.rmtree(self.cache / "1.0.0")
-            return ""
-        git = argv[3:]
-        if git == ["fetch", "origin"]:
-            self.events.append("git fetch")
-            return ""
-        commit = "a" * 40
-        if git == ["ls-remote", "--exit-code", "origin", "HEAD"]:
-            return f"{commit}\tHEAD\n"
-        if git == ["show", f"{commit}:{pinned_wave.CATALOG}"]:
-            plugins = [{"name": name, "source": {"source": "local", "path": f"./{name}"}} for name in pinned_wave.PLUGINS]
-            return json.dumps({"name": "kadragon", "plugins": plugins})
-        self.assertEqual(git, ["show", f"{commit}:guard/{pinned_wave.MANIFEST}"])
-        return json.dumps({"version": self.expected})
-
-    def hooks(self, binary, home, method, params, **kwargs):
-        self.assertEqual((binary, home, method, params), (self.binary, self.home, "hooks/list", {"cwds": [str(self.root)]}))
-        self.assertTrue(kwargs["experimental"])
-        version = next(self.cache.iterdir()).name
-        self.events.append(f"hooks {version}")
-        if self.native_refresh and version == "1.0.0":
-            self.install("1.1.0", "new guard")
-            shutil.rmtree(self.cache / version)
-            raise ValueError("native inventory raced the old cache")
-        hook = {"pluginId": "guard@kadragon", "source": "plugin", "key": "hook-key", "enabled": self.guard_enabled,
-                "eventName": "preToolUse", "matcher": "Bash", "command": "python guard.py",
-                "sourcePath": str(self.cache / version / "hooks.json"),
-                "trustStatus": "trusted" if version == "1.0.0" else "modified"}
-        return {"data": [{"cwd": str(self.root), "errors": [], "warnings": [], "hooks": [
-            hook, {**hook, "pluginId": None, "key": "disabled", "enabled": False, "trustStatus": "untrusted"},
-        ]}]}
-
-    def hc(self, command, *args, **kwargs):
-        if command == "ls":
-            self.assertEqual(args, ("--label", shared_codex.cache_label(self.home)))
-            return {"terminals": []}
-        if command == "run":
-            self.events.append("hc run")
-            self.assertEqual(args[-3:], (self.binary, "--no-daemon", "--no-alt-screen"))
-            self.assertIn("--no-notify", args)
-            return {"address": "t7"}
-        self.assertEqual(args[-1], "t7")
-        if command == "get":
-            if self.fail_close_get and kwargs.get("timeout") == 10:
-                self.fail_close_get = False
-                raise subprocess.TimeoutExpired(["hc", "get"], 10)
-            return self.terminal
-        if command == "read":
-            text = self.screen_updates.pop(0) if self.screen_updates else self.screen
-            return {"text": text, "how": "screen", "complete": True}
-        self.events.append(f"hc {command}")
-        if command == "kill":
-            self.terminal["state"] = "finished"
-        return {}
-
-    def prepare(self, expected):
-        self.expected = expected
-        with (patch("dispatch.hc_json", side_effect=self.hc),
-              patch("shared_codex.command", side_effect=self.codex),
-              patch("shared_codex.request", side_effect=self.hooks), redirect_stdout(StringIO()) as output):
-            prepare_codex(self.args)
-        return json.loads(output.getvalue())
-
-    def test_upgrade_reports_exact_pending_hooks_and_retains_trusted_baseline(self):
-        self.install("1.0.0", "trusted guard")
-        report = self.prepare("1.1.0")
-        self.assertEqual(self.events, ["git fetch", "hooks 1.0.0",
-                                       [self.binary, "plugin", "marketplace", "upgrade", "kadragon"],
-                                       "hc run", "hc kill", "hc rm", "hooks 1.1.0"])
-        self.assertTrue(report["upgraded"])
-        self.assertEqual(report["installed"], {"guard": "1.1.0"})
-        self.assertEqual([(hook["key"], hook["trustStatus"]) for hook in report["pending_hooks"]],
-                         [("hook-key", "modified")])
-        diff = report["hook_content_diffs"]["guard"]
-        self.assertEqual(diff["trusted_version"], "1.0.0")
-        self.assertIn("-trusted guard\n+new guard", diff["diff"])
-
-        self.events.clear()
-        self.terminal["state"] = "live"
-        report = self.prepare("1.1.0")
-        self.assertFalse(report["upgraded"])
-        self.assertEqual(report["hook_content_diffs"]["guard"], diff)
-
-    def test_unpinned_marketplace_is_pinned_to_the_verified_remote_commit_before_the_upgrade(self):
-        self.write_config()
-        self.install("1.0.0", "trusted guard")
-        report = self.prepare("1.1.0")
-        self.assertEqual(self.events[:3], ["git fetch", "hooks 1.0.0",
-                                           [self.binary, "plugin", "marketplace", "upgrade", "kadragon"]])
-        self.assertEqual(self.pins, ["a" * 40])
-        self.assertEqual(shared_codex.marketplace_pin(self.home), "a" * 40)
-        self.assertEqual((report["pinned"], report["previously_pinned"]), ("a" * 40, None))
-        text = self.config.read_text(encoding="utf-8")
-        self.assertIn('model = "x"', text)
-        self.assertIn('[plugins."guard@kadragon"]\nenabled = true', text)
-
-    def test_pin_advances_to_the_new_remote_commit_between_waves(self):
-        old = "b" * 40
-        self.write_config(f'ref = "{old}"\n')
-        self.install("1.0.0", "trusted guard")
-        report = self.prepare("1.1.0")
-        self.assertIn([self.binary, "plugin", "marketplace", "upgrade", "kadragon"], self.events)
-        self.assertEqual(self.pins, ["a" * 40])
-        self.assertEqual(shared_codex.marketplace_pin(self.home), "a" * 40)
-        self.assertEqual((report["pinned"], report["previously_pinned"]), ("a" * 40, old))
-        self.assertNotIn(old, self.config.read_text(encoding="utf-8"))
-
-    def test_failed_upgrade_restores_the_previous_ref(self):
-        old = "b" * 40
-        self.write_config(f'ref = "{old}"\n')
-        before = self.config.read_text(encoding="utf-8")
-        self.install("1.0.0", "trusted guard")
-        self.upgrade_fails = True
-        with self.assertRaisesRegex(SystemExit, "cannot prepare shared-cache Codex"):
-            self.prepare("1.1.0")
-        self.assertEqual(self.pins, ["a" * 40])
-        self.assertEqual(self.config.read_text(encoding="utf-8"), before)
-        self.assertEqual(shared_codex.marketplace_pin(self.home), old)
-
-    def test_pin_accepts_other_toml_spellings_of_the_marketplace_table(self):
-        for header in ('[marketplaces."kadragon"]', "[ marketplaces . kadragon ]  # managed"):
-            with self.subTest(header=header):
-                self.config.write_text(f'{header}\nsource_type = "git"\n\n[other]\nref = "x"\n', encoding="utf-8")
-                shared_codex.pin_marketplace(self.home, "e" * 40)
-                self.assertEqual(shared_codex.marketplace_pin(self.home), "e" * 40)
-                self.assertIn('[other]\nref = "x"', self.config.read_text(encoding="utf-8"))
-
-    @unittest.skipIf(os.name == "nt", "POSIX permission bits and symlinks")
-    def test_pin_keeps_the_file_mode_and_writes_through_a_symlink(self):
-        target = self.root / "dotfiles-config.toml"
-        target.write_text(self.config.read_text(encoding="utf-8"), encoding="utf-8")
-        target.chmod(0o600)
-        self.config.unlink()
-        self.config.symlink_to(target)
-        shared_codex.pin_marketplace(self.home, "f" * 40)
-        self.assertTrue(self.config.is_symlink())
-        self.assertEqual(shared_codex.marketplace_pin(self.home), "f" * 40)
-        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(list(self.home.glob("*.dispatch-tmp")) + list(self.root.glob("*.dispatch-tmp")), [])
-
-    def test_pinned_commit_missing_from_the_checkout_is_fetched_once(self):
-        commit = "d" * 40
-        missing = subprocess.CalledProcessError(128, "git")
-        with patch("shared_codex.command", side_effect=[missing, "", ""]) as cmd:
-            shared_codex.ensure_commit(self.root, commit)
-        self.assertEqual([entry.args[0][3:] for entry in cmd.call_args_list],
-                         [["cat-file", "-e", f"{commit}^{{commit}}"], ["fetch", "origin"],
-                          ["cat-file", "-e", f"{commit}^{{commit}}"]])
-        with patch("shared_codex.command", side_effect=[missing, "", missing]):
-            with self.assertRaisesRegex(ValueError, "is not in"):
-                shared_codex.ensure_commit(self.root, commit)
-
-    def test_pin_requires_a_configured_marketplace(self):
-        self.config.write_text('model = "x"\n', encoding="utf-8")
-        self.install("1.1.0", "new guard")
-        with self.assertRaisesRegex(SystemExit, r"no \[marketplaces.kadragon\] section"):
-            self.prepare("1.1.0")
-        self.assertEqual(self.config.read_text(encoding="utf-8"), 'model = "x"\n')
-        self.assertNotIn([self.binary, "plugin", "marketplace", "upgrade", "kadragon"], self.events)
-
-    def test_only_a_full_commit_counts_as_a_pin(self):
-        for pin, expected in (('ref = "main"\n', None), ('ref = "abc123"\n', None), ("", None),
-                              ('ref = "' + "c" * 40 + '"\n', "c" * 40)):
-            with self.subTest(pin=pin):
-                self.write_config(pin)
-                self.assertEqual(shared_codex.marketplace_pin(self.home), expected)
-        self.config.unlink()
-        self.assertIsNone(shared_codex.marketplace_pin(self.home))
-
-    def test_equal_versions_without_a_trusted_baseline_still_report_pending_hooks(self):
-        self.install("1.1.0", "new guard")
-        report = self.prepare("1.1.0")
-        self.assertFalse(report["upgraded"])
-        self.assertEqual(self.events, ["git fetch", "hooks 1.1.0", "hc run", "hc kill", "hc rm", "hooks 1.1.0"])
-        self.assertEqual(report["hook_content_diffs"]["guard"],
-                         {"reason": "no locally recorded trusted hook contents"})
-
-    def test_native_refresh_reports_changed_versions_and_the_baseline_gap(self):
-        self.install("1.0.0", "trusted guard")
-        self.native_refresh = True
-        report = self.prepare("1.1.0")
-        self.assertTrue(report["upgraded"])
-        self.assertEqual(report["before"], {"guard": "1.0.0"})
-        self.assertEqual(report["hook_content_diffs"]["guard"],
-                         {"reason": "no locally recorded trusted hook contents"})
-        self.assertEqual(self.events, ["git fetch", "hooks 1.0.0", "hc run", "hc kill", "hc rm", "hooks 1.1.0"])
-
-    def test_preparation_refuses_a_disabled_guard(self):
-        self.install("1.1.0", "new guard")
-        self.guard_enabled = False
-        with self.assertRaisesRegex(SystemExit, "guard@kadragon hook is disabled"):
-            self.prepare("1.1.0")
-        self.assertIn("hc rm", self.events)
-        self.assertFalse((self.home / "dispatch-prepared-cache.json").exists())
-
-    def test_preparation_refuses_a_failed_startup_hook_and_closes_the_child(self):
-        self.install("1.1.0", "new guard")
-        self.screen_updates = ["  Hooks need review", "• Hook failed\n  └ SessionStart command exited 1"]
-        self.fail_close_get = True
-        with (patch("dispatch.WARMUP_SETTLE_SECONDS", 2), patch("dispatch.time.sleep"),
-              self.assertRaisesRegex(SystemExit, "warm-up startup hook failed")):
-            self.prepare("1.1.0")
-        self.assertEqual(self.events[-2:], ["hc kill", "hc rm"])
-        self.assertFalse(self.fail_close_get)
-        self.assertFalse((self.home / "dispatch-prepared-cache.json").exists())
-
-    def test_preparation_leaves_live_wave_untouched_even_from_its_home(self):
-        terminals = {"terminals": [{"address": "t7", "state": "live", "parent": "t6"}]}
-        with (patch("dispatch.hc_json", return_value=terminals) as hc,
-              patch("shared_codex.command") as cmd, patch("shared_codex.request") as hooks):
-            with self.assertRaisesRegex(SystemExit, "live wave uses this cache"):
-                prepare_codex(self.args)
-        hc.assert_called_once_with("ls", "--label", shared_codex.cache_label(self.home), timeout=ANY)
-        cmd.assert_not_called()
-        hooks.assert_not_called()
-
-
-class PinnedWaveTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-
-    def make_wave(self, suffix, version, *, legacy=False):
-        root = self.tmp / ("dispatch-wave-" + suffix)
-        root.mkdir()
-        path = root / "wave.json"
-        binary = self.tmp / "codex"
-        binary.write_text("fixture executable", encoding="utf-8")
-        home = root / "home"
-        home.mkdir()
-        (home / "config.toml").write_text("", encoding="utf-8")
-        source = root / "source"
-        source.mkdir()
-        versions = {"dev": version, "prod": "1.0.0"}
-        if not legacy:
-            versions["guard"] = "1.0.0"
-        hook_owner = "dev" if legacy else "guard"
-        wave = {"schema": 1, "market": root.name, "versions": versions,
-                "binary": str(binary), "binary_hash": pinned_wave.file_hash(binary),
-                "settings": {}, "cache_hash": {}, "hooks": {}, "children": []}
-        for name, plugin_version in versions.items():
-            plugin = source / name
-            (plugin / ".codex-plugin").mkdir(parents=True)
-            manifest = {"version": plugin_version}
-            if name == hook_owner:
-                manifest["hooks"] = "./hooks.json"
-                (plugin / "hooks.json").write_text('{"hooks":{}}', encoding="utf-8")
-                (plugin / "hooks").mkdir()
-                (plugin / "hooks/guard.py").write_text(f"# {plugin_version}", encoding="utf-8")
-            (plugin / pinned_wave.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
-            if name != "guard":
-                (plugin / "SKILL.md").write_text(f"Skill {plugin_version}", encoding="utf-8")
-            cache = pinned_wave.cache_path(root, wave, name)
-            shutil.copytree(plugin, cache)
-            wave["cache_hash"][name] = pinned_wave.tree_hash(plugin)
-        wave["source_hash"] = pinned_wave.tree_hash(source)
-        wave["hooks"] = {"first": [pinned_wave.cache_path(root, wave, hook_owner).relative_to(root).as_posix()
-                                   + "/hooks.json", "sha256:first", 'python "$env:PLUGIN_ROOT/hooks/guard.py"']}
-        path.write_text(json.dumps(wave), encoding="utf-8")
-        return path, wave
-
-    def verification_stubs(self, path, wave, *, trusted=True):
-        root = path.parent
-        plugins = {"installed": [
-            {"pluginId": f"{name}@{wave['market']}", "enabled": True, "version": wave["versions"][name],
-             "source": {"source": "local", "path": str(root / "source" / name)}}
-            for name in wave["versions"]
-        ]}
-        hook_path, hook_hash, command = wave["hooks"]["first"]
-        hook_owner = "guard" if "guard" in wave["versions"] else "dev"
-        hook = {"pluginId": f"{hook_owner}@{wave['market']}", "source": "plugin", "key": "first",
-                "sourcePath": str(root / hook_path), "currentHash": hook_hash, "command": command,
-                "enabled": True, "isManaged": False, "trustStatus": "trusted" if trusted else "untrusted"}
-        groups = {"data": [{"cwd": str(self.tmp), "warnings": [], "errors": [], "hooks": [hook]}]}
-        return plugins, groups
-
-    def test_overlapping_versions_are_independent_of_a_shared_marketplace_refresh(self):
-        shared_cache = self.tmp / "shared/plugins/cache/kadragon/dev"
-        old, old_wave = self.make_wave("a", "1.0.0")
-        (shared_cache / "1.0.0").mkdir(parents=True)
-        (shared_cache / "1.0.0" / "SKILL.md").write_text("original", encoding="utf-8")
-        new, new_wave = self.make_wave("b", "1.1.0")
-        shutil.rmtree(shared_cache / "1.0.0")
-        (shared_cache / "1.1.0").mkdir()
-        with patch.dict(os.environ, {"CODEX_HOME": str(self.tmp / "shared")}):
-            for path, wave in ((old, old_wave), (new, new_wave)):
-                plugins, groups = self.verification_stubs(path, wave)
-                with patch("pinned_wave.codex_command", return_value=json.dumps(plugins)), \
-                     patch("pinned_wave.inspect_hooks", return_value=groups):
-                    self.assertTrue(pinned_wave.verify(path, wave, self.tmp))
-                cached = pinned_wave.cache_path(path.parent, wave, "dev")
-                self.assertEqual((cached / "SKILL.md").read_text(encoding="utf-8"),
-                                 f"Skill {wave['versions']['dev']}")
-        self.assertNotEqual(old_wave["cache_hash"]["dev"], new_wave["cache_hash"]["dev"])
-        self.assertEqual(old_wave["cache_hash"]["guard"], new_wave["cache_hash"]["guard"])
-
-    def test_export_uses_the_catalog_at_the_selected_commit(self):
-        repo = self.tmp / "repo"
-        repo.mkdir()
-
-        def git(*args):
-            return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
-
-        git("init", "-q")
-        catalog_path = repo / pinned_wave.CATALOG
-        catalog_path.parent.mkdir(parents=True)
-        for names in (pinned_wave.LEGACY_PLUGINS, pinned_wave.PLUGINS):
-            entries = [{"name": name, "source": {"source": "local", "path": f"./{name}"}} for name in names]
-            catalog_path.write_text(json.dumps({"name": "kadragon", "plugins": entries}), encoding="utf-8")
-            for name in names:
-                manifest = repo / name / pinned_wave.MANIFEST
-                manifest.parent.mkdir(parents=True, exist_ok=True)
-                manifest.write_text('{"version": "1.0.0"}', encoding="utf-8")
-            git("add", ".")
-            git("-c", "core.hooksPath=NUL" if os.name == "nt" else "core.hooksPath=/dev/null",
-                "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                "commit", "-qm", "marketplace fixture")
-            if names == pinned_wave.LEGACY_PLUGINS:
-                legacy_commit = git("rev-parse", "HEAD")
-
-        for names, commit in ((pinned_wave.LEGACY_PLUGINS, legacy_commit),
-                              (pinned_wave.PLUGINS, git("rev-parse", "HEAD"))):
-            with self.subTest(names=names):
-                target = self.tmp / str(len(names))
-                _, exported = pinned_wave.export_snapshot(repo, commit, target)
-                self.assertEqual(exported, names)
-                self.assertEqual({path.name for path in target.iterdir() if not path.name.startswith(".")},
-                                 set(names))
-
-    def test_existing_wave_receipt_keeps_its_dev_hooks(self):
-        path, wave = self.make_wave("legacy", "1.0.0", legacy=True)
-        self.assertEqual(pinned_wave.read_wave(path), wave)
-        plugins, groups = self.verification_stubs(path, wave)
-        with patch("pinned_wave.codex_command", return_value=json.dumps(plugins)), \
-                patch("pinned_wave.inspect_hooks", return_value=groups):
-            self.assertTrue(pinned_wave.verify(path, wave, self.tmp))
-
-    def test_modified_missing_or_untrusted_hooks_fail_the_delivery_gate(self):
-        path, wave = self.make_wave("a", "1.0.0")
-        run = {"address": "t7", "wave": str(path), "wave_trusted_at_start": True, "cwd": str(self.tmp)}
-        terminal = {"labels": {pinned_wave.WAVE_LABEL: wave["market"]},
-                    "foreground": {"argv": [wave["binary"], "--no-daemon"]}, "status": {"app": "codex"}}
-        plugins, groups = self.verification_stubs(path, wave, trusted=False)
-        with patch("pinned_wave.tempfile.gettempdir", return_value=str(self.tmp)), \
-             patch("pinned_wave.codex_command", return_value=json.dumps(plugins)), \
-             patch("pinned_wave.inspect_hooks", return_value=groups):
-            with self.assertRaisesRegex(SystemExit, "lack native trust"):
-                verify_pinned_delivery(run, terminal)
-            with self.assertRaisesRegex(SystemExit, "close and relaunch"):
-                verify_pinned_delivery({**run, "wave_trusted_at_start": False}, terminal)
-            with self.assertRaisesRegex(SystemExit, "supply its launch receipt"):
-                verify_pinned_delivery(None, terminal)
-            groups["data"][0]["hooks"][0]["command"] = "python C:/external/guard.py"
-            with self.assertRaisesRegex(SystemExit, "no verifiable plugin entrypoint"):
-                verify_pinned_delivery(run, terminal)
-            groups["data"][0]["hooks"] = []
-            with self.assertRaisesRegex(SystemExit, "definitions differ"):
-                verify_pinned_delivery(run, terminal)
-            (pinned_wave.cache_path(path.parent, wave, "guard") / "hooks/guard.py").write_text("changed", encoding="utf-8")
-            with self.assertRaisesRegex(SystemExit, "cache changed"):
-                verify_pinned_delivery(run, terminal)
-
-    def test_missing_herdr_environment_support_refuses_isolation(self):
-        schema = {"methods": [{"name": "terminal.run", "params": [{"name": "argv"}]}]}
-        with patch("pinned_wave.command", return_value=json.dumps(schema)), \
-             self.assertRaisesRegex(pinned_wave.PinError, "per-terminal environment support"):
-            pinned_wave.verify_herdr()
-
-    def test_native_ui_setup_marker_does_not_change_verified_settings(self):
-        path, wave = self.make_wave("a", "1.0.0")
-        config = path.parent / "home" / "config.toml"
-        config.write_text("[tui]\nscreen_reader_detection_done = true\n", encoding="utf-8")
-        pinned_wave.verify_files(path, wave)
-        config.write_text("sandbox_mode = 'danger-full-access'\n"
-                          "[tui]\nscreen_reader_detection_done = true\n", encoding="utf-8")
-        with self.assertRaisesRegex(pinned_wave.PinError, "isolated Codex settings changed"):
-            pinned_wave.verify_files(path, wave)
-
-    def test_detected_user_hook_settings_require_shared_cache(self):
-        home = self.tmp / "shared"
-        home.mkdir()
-        (home / "config.toml").write_text('[hooks.state."fixture"]\ntrusted_hash = "fixture"\n',
-                                           encoding="utf-8")
-        pinned_wave.ensure_shared_guards_are_preserved(home)
-        (home / "hooks.json").write_text("{}", encoding="utf-8")
-        with self.assertRaisesRegex(pinned_wave.PinError, "omit shared guards.*hooks.json"):
-            pinned_wave.ensure_shared_guards_are_preserved(home)
-
-    @contextmanager
-    def mocked_launch(self, path, child_dir, reply):
-        args = SimpleNamespace(wave=str(path), cli="codex", model="gpt-6.2-sol", effort="medium", cwd=self.tmp,
-                               name=None, title=None, task=None, message=None, keep_connectors=False,
-                               parent=None, work_kind="standalone", request="work",
-                               unit="unit", git_limits="none", dry_run=False)
-        terminal = {"address": "t7", "parent": None, "created_ms": 42}
-        child_dir.mkdir()
-        with (
-            patch.dict(os.environ, {"HC_TERMINAL_ID": "", "CODEX_HOME": str(self.tmp / "shared")}),
-            patch("pinned_wave.tempfile.gettempdir", return_value=str(self.tmp)),
-            patch("pinned_wave.verify_herdr"),
-            patch("pinned_wave.verify", return_value=False),
-            patch("dispatch.read_quota_snapshot", return_value=QUOTA_OK),
-            patch("dispatch.warn_linked_worktree"),
-            patch("dispatch.tempfile.mkdtemp", return_value=str(child_dir)),
-            patch("dispatch.hc_json", side_effect=[{"terminals": []}, terminal]),
-            patch("dispatch.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(
-                {"jsonrpc": "2.0", "id": 1, **reply}))) as process,
-            redirect_stdout(StringIO()) as output,
-        ):
-            yield args, process, output
-
-    def test_launch_starts_native_codex_through_herdr_with_only_private_home(self):
-        path, wave = self.make_wave("a", "1.0.0")
-        with self.mocked_launch(path, self.tmp / "child", {"result": {"address": "t7"}}) as (args, process, output):
-            launch(args)
-        cmd = process.call_args
-        self.assertEqual(cmd.args[0], ["hc", "connect"])
-        frame = cmd.kwargs["input"]
-        self.assertTrue(frame.endswith("\n"))
-        data = json.loads(frame)
-        self.assertEqual(data["method"], "terminal.run")
-        self.assertEqual(data["params"]["env"]["CODEX_HOME"], str(path.parent / "home"))
-        self.assertEqual(data["params"]["argv"][:2], [wave["binary"], "--no-daemon"])
-        self.assertNotIn("--dangerously-bypass-hook-trust", data["params"]["argv"])
-        receipt = json.loads(output.getvalue())
-        self.assertFalse(receipt["wave_trusted_at_start"])
-        self.assertEqual(pinned_wave.read_json(path)["children"], [receipt["run"]])
-
-    def test_known_rejection_clears_pending_wave_reservation(self):
-        path, _ = self.make_wave("a", "1.0.0")
-        child_dir = self.tmp / "child"
-        reply = {"error": {"code": -32000, "data": {"kind": "name_taken"}, "message": "name already taken"}}
-        with self.mocked_launch(path, child_dir, reply) as (args, _, _):
-            with self.assertRaisesRegex(SystemExit, "rejected.*name_taken"):
-                launch(args)
-        self.assertEqual(pinned_wave.read_json(path)["children"], [])
-        self.assertFalse(child_dir.exists())
-
-    def test_uncertain_spawn_keeps_the_wave_registered(self):
-        path, _ = self.make_wave("a", "1.0.0")
-        child_dir = self.tmp / "child"
-        with self.mocked_launch(path, child_dir, {}) as (args, process, _):
-            process.side_effect = subprocess.TimeoutExpired("hc connect", 30)
-            with self.assertRaisesRegex(SystemExit, "child may be running"):
-                launch(args)
-            with self.assertRaisesRegex(SystemExit, "cannot read dispatch receipt"):
-                release(SimpleNamespace(wave=str(path)))
-        self.assertEqual(pinned_wave.read_json(path)["children"], [str(child_dir / "run.json")])
-
-    def test_receipt_write_error_after_spawn_tells_operator_to_inspect_live_child(self):
-        path, _ = self.make_wave("a", "1.0.0")
-        child_dir = self.tmp / "child"
-
-        def reject_receipt(target, data):
-            if target.name == "run.json":
-                raise OSError("disk full")
-            write_json(target, data)
-
-        with self.mocked_launch(path, child_dir, {"result": {"address": "t7"}}) as (args, _, _):
-            with patch("dispatch.write_json", side_effect=reject_receipt), \
-                 self.assertRaisesRegex(SystemExit, "t7: the child may be running"):
-                launch(args)
-        self.assertEqual(pinned_wave.read_json(path)["children"], [str(child_dir / "run.json")])
-
-    def test_pinned_launch_cannot_opt_in_to_hook_bypass(self):
-        args = SimpleNamespace(wave="unused", cli="codex", trust_hooks=True, task=None)
-        with self.assertRaisesRegex(SystemExit, "forbids --trust-hooks"):
-            launch(args)
-
-    def test_release_waits_for_every_child_and_leaves_other_wave_intact(self):
-        path, wave = self.make_wave("a", "1.0.0")
-        other, _ = self.make_wave("b", "2.0.0")
-        child = self.tmp / "run.json"
-        wave["children"] = [str(child)]
-        path.write_text(json.dumps(wave), encoding="utf-8")
-        child.write_text(json.dumps({"address": "t7", "wave": str(path)}), encoding="utf-8")
-        args = SimpleNamespace(wave=str(path))
-        with patch("pinned_wave.tempfile.gettempdir", return_value=str(self.tmp)), redirect_stdout(StringIO()):
-            with self.assertRaisesRegex(SystemExit, "must be closed first"):
-                release(args)
-            self.assertTrue(path.is_file())
-            child.write_text(json.dumps({"address": "t7", "wave": str(path), "closed_reason": "finished"}),
-                             encoding="utf-8")
-            release(args)
-        self.assertFalse(path.parent.exists())
-        self.assertTrue(other.is_file())
 
 
 class DispatchWatchTests(unittest.TestCase):
@@ -3300,16 +2429,6 @@ class DispatchWatchTests(unittest.TestCase):
                 wait(args)
         hc.assert_not_called()
         self.assertIn("t7 · finished", output.getvalue())
-
-    def test_wait_stops_and_surfaces_drift_even_while_old_hook_directory_exists(self):
-        report = {"address": "t7", "status": "working", "state": "live", "stop_reason": None,
-                  "result": None, "plugin_drift": ["dev old -> new"]}
-        args = SimpleNamespace(first=False, runs=["run.json"], until={"stop"}, timeout=30, stall_minutes=30)
-        with patch("dispatch.collect_result", return_value=report), patch("dispatch.hc_rpc") as hc, \
-             redirect_stdout(StringIO()) as output:
-            wait(args)
-        hc.assert_not_called()
-        self.assertIn("plugin_drift", output.getvalue())
 
     def test_wait_treats_the_documented_missing_terminal_error_as_stopped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -4008,7 +3127,7 @@ class CodexSendTests(DispatchTestCase):
                 self.assertIs(json.loads(receipt.read_text(encoding="utf-8"))["sent"], True)
 
     def test_weekly_limit_warning_on_each_delivery_path(self):
-        for mode in ("first", "no receipt", "continuation", "resend", "legacy resend", "wave"):
+        for mode in ("first", "no receipt", "continuation", "resend", "legacy resend"):
             for weekly in (True, False):
                 with self.subTest(mode=mode, weekly=weekly), tempfile.TemporaryDirectory() as directory:
                     path = Path(directory) / "run.json"
@@ -4028,9 +3147,6 @@ class CodexSendTests(DispatchTestCase):
                         args.resend = True
                         run.update(sent="unconfirmed", sent_turn=3)
                         terminal.update(turn=3, status={"state": "done"})
-                    elif mode == "wave":
-                        run.update(wave="isolated", wave_trusted_at_start=True)
-                        args.message = "$task-next --tree #701"
                     if args.run:
                         write_json(path, run)
                     page = self.WEEKLY_LIMIT_NOTICE.replace("3 of 3", "1 of 1").replace("25%", "10%")
@@ -4050,15 +3166,12 @@ class CodexSendTests(DispatchTestCase):
                         return {"started": True}
 
                     with patch("dispatch.hc_json", side_effect=respond), patch("dispatch.time.sleep"), \
-                            patch("dispatch.verify_delivery_turn") as validate, \
                             redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                         if weekly:
                             send(args)
-                            validate.assert_called_once()
                         else:
                             with self.assertRaisesRegex(SystemExit, "withheld.*F2"):
                                 send(args)
-                            validate.assert_not_called()
                     self.assertEqual(operations, ["f2", "esc", "send"] if weekly else ["f2"])
 
     def test_resend_preserves_draft_revealed_after_weekly_limit_warning(self):
@@ -5230,29 +4343,6 @@ class CodexSendTests(DispatchTestCase):
                 self.assertEqual(len(sends), 2)
                 output.assert_any_call("warning: the submission left no trace; sending it once more", file=sys.stderr)
                 self.assertTrue(json.loads(output.call_args.args[0])["submitted"])
-
-    def test_pinned_lost_submission_checks_hooks_again_before_retry(self):
-        terminal = {**DispatchReceiptTests.TERMINAL, **self.IDLE}
-        with tempfile.TemporaryDirectory() as directory:
-            receipt = Path(directory) / "run.json"
-            run = {**DispatchReceiptTests.RECEIPT, "wave": "fixture", "handoff": DispatchReceiptTests.HANDOFF}
-            receipt.write_text(json.dumps(run), encoding="utf-8")
-
-            def respond(command, *_args):
-                if command == "read":
-                    return self.screen(self.READY)
-                return terminal if command == "get" else {}
-
-            with (
-                patch("dispatch.hc_json", side_effect=respond) as hc,
-                patch("dispatch.time.sleep"),
-                patch("dispatch.time.monotonic", side_effect=range(1000)),
-                patch("dispatch.verify_pinned_delivery", side_effect=[None, SystemExit("pinned hooks changed")]),
-                redirect_stderr(StringIO()),
-                self.assertRaisesRegex(SystemExit, "pinned hooks changed"),
-            ):
-                send(SimpleNamespace(address="t7", message="$task-next", run=receipt))
-        self.assertEqual(sum(c.args[0] == "send" for c in hc.call_args_list), 1)
 
     def test_submission_with_a_trace_after_the_send_is_not_resent(self):
         sends = []

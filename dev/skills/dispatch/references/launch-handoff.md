@@ -102,9 +102,10 @@ that the current base is an ancestor of the PR head. If not, it asks that PR's c
 through *Continue with another phase*. The child
 performs the resync; the home session never commits to or pushes the child's branch. The child
 holds the `commit` and `feature-push` authority through its archived contract. In its feature
-worktree it runs `python3 <dev plugin>/skills/task-next/scripts/cycle_state.py authorize --action commit`
-and `--action feature-push`, then `python3 <dev plugin>/skills/task-review-cycle/scripts/pre_merge_resync.py
---base <BASE_BRANCH>`, with absolute paths into the installed dev plugin. When the base is already merged or merges without conflict, the helper
+worktree it runs `python3 <dev>/skills/task-next/scripts/cycle_state.py authorize --action commit`
+and `--action feature-push`, then `python3 <dev>/skills/task-review-cycle/scripts/pre_merge_resync.py
+--base <BASE_BRANCH>`, with absolute paths (`<dev>` is the installed dev plugin, or the `dev/` directory of the
+linked checkout for Codex). When the base is already merged or merges without conflict, the helper
 commits, reapplies any needed version bump and pushes the feature branch, and the child resumes at
 final verification (`task-review-cycle` → *Dispatch pre-merge report*). On a conflict, a failed
 check, `denied` or `error`, the child does not resolve or push anything: it stops and reports to

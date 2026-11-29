@@ -59,8 +59,7 @@ line above it.
 
 > **Upgrading from a dev release with bundled hooks?** Refresh the marketplace and
 > install `guard@kadragon` alongside the dev update before starting a working session.
-> In Codex, review and trust its three hooks in `/hooks`. A dev update by itself removes
-> the previous hook registrations.
+> A dev update by itself removes the previous hook registrations.
 
 > **Migrating from `toolkit@kadragon`?** The former single plugin is now split into
 > `dev@kadragon` and `prod@kadragon`. Remove the old plugin
@@ -115,18 +114,29 @@ Via `~/.claude/settings.json`:
 
 ### Codex
 
-Codex uses `.agents/plugins/marketplace.json` and `.codex-plugin/plugin.json` manifests:
+Codex loads skills from `~/.agents/skills/<name>`. Link them from a local checkout under bare
+names (`$task-next`, `$dispatch`). Keep the checkout on the default branch, and rerun the loop
+after a `git pull` that adds or renames a skill (remove any dangling link). Move a copied skill
+directory of the same name out of `~/.agents/skills` first: `ln -sfn` would nest the link inside it.
 
 ```bash
-codex plugin marketplace add kadragon/agent-toolkit
-codex plugin add dev@kadragon
-codex plugin add prod@kadragon
-codex plugin add guard@kadragon
+git clone https://github.com/kadragon/agent-toolkit.git
+mkdir -p ~/.agents/skills &&
+for dir in "$PWD"/agent-toolkit/dev/skills/*/ "$PWD"/agent-toolkit/prod/skills/*/; do
+  ln -sfn "${dir%/}" ~/.agents/skills/"$(basename "$dir")"
+done
 ```
 
-After the first install, review the three `guard` hooks in Codex with `/hooks`.
-Future `guard` releases require review again because Codex fingerprints the hook bundle.
-Releases that change only `dev` or `prod` preserve that approval.
+Register the three `guard` hooks (`guard/hooks.json`) in your Codex hooks configuration. In each
+command, replace `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:?…}}` (and `$env:PLUGIN_ROOT` in each
+`commandWindows`, written with forward slashes) with the checkout's absolute `guard/` path: a variable
+set in one terminal does not reach Codex sessions started elsewhere.
+
+Coming from `codex plugin add`? Keep `guard@kadragon` enabled until `/hooks` in a new Codex session
+lists each of the three hooks with your checkout's `guard/` path in its command and shows it trusted
+and active. Then remove `dev@kadragon`,
+`prod@kadragon` and `guard@kadragon` with `codex plugin remove <name>` so the plugin copy does not
+duplicate the links.
 
 Install only ✅/⚠️ skills from the tables above.
 

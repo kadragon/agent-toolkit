@@ -1,6 +1,6 @@
 ---
 name: dispatch
-version: 4.1.0
+version: 5.0.0
 description: >-
   Dispatch work from a home repo to a child Codex or Claude Code session in another repo listed in
   the home's repos/*.md, using Herdr (`hc run`). Use when the user asks to
@@ -14,12 +14,13 @@ description: >-
 A home repo keeps a registry of other repos in its own `repos/*.md`. The model invokes
 dispatch from that home session. The target repo runs the work: the user-invoked `task-next`
 and `task-new` use the current directory's Git state and queue, so give the child session
-the command as its first message. With the dev plugin installed in the child, Claude uses
-slash commands and Codex uses `$task-next` and `$task-new`. Step 3 picks the CLI.
+the command as its first message. Claude children use the dev plugin's slash commands; Codex
+children use `$task-next` and `$task-new` from the linked skills in
+[Skills and hooks](references/codex-readiness.md#skills-and-hooks). Step 3 picks the CLI.
 
 `scripts/dispatch.py` reads task-next's pick, launches the child, and collects its result.
-Replace `<dispatch>` with the directory containing the installed `SKILL.md`. If a live plugin
-update removes that directory, resolve the current installed path before the next command.
+Replace `<dispatch>` with the directory containing the installed `SKILL.md`. If a plugin update
+removes that directory, resolve the current installed path before the next command.
 Keep the receipt and address of the existing child.
 
 ## 1. Resolve the repo
@@ -148,10 +149,6 @@ The first message travels as a `claude` argument, so it arrives with the launch.
 (dev:task-next skill)` or the like). A trust dialog on a repo never opened before blocks it —
 answer that with `hc keys <address> down enter` only after telling the user.
 
-For independent Codex waves, [pin the reviewed plugin version](references/codex-readiness.md#verified-wave) and send through receipts.
-For shared-cache launches, [prepare the cache or choose a fallback](references/codex-readiness.md#before-a-shared-cache-codex-wave).
-Run the command below once the shared cache is ready.
-
 ```sh
 python3 -I "<dispatch>/scripts/dispatch.py" launch --cli codex --model <codex family> \
   --effort <effort> --cwd "<repo path>" --title='<short title>' --work-kind <kind> --request='<verbatim user request>' \
@@ -160,9 +157,9 @@ python3 -I "<dispatch>/scripts/dispatch.py" launch --cli codex --model <codex fa
 
 - `send` checks the idle composer before sending and checks the screen again before confirming
   submission. For blockers and retries, follow `references/codex-readiness.md`.
-- For shared-cache Herdr Codex, `launch --trust-hooks` passes `--dangerously-bypass-hook-trust` for that process.
+- For Herdr Codex, `launch --trust-hooks` passes `--dangerously-bypass-hook-trust` for that process.
   Verify the hook sources and commands and get explicit authorization before using it. It works
-  with `--task` and with idle wave launches. Otherwise follow the manual hook review in the readiness guide.
+  with `--task` and with idle launches. Otherwise follow the manual hook review in the readiness guide.
 - Claude-only hooks do not run in a Codex child. Apply step 5's "Leave to the user" list.
 
 More than one session:
@@ -190,7 +187,7 @@ Tell the user each terminal's name, address and repo. Watch in the background an
 - `dispatch.py collect <receipt> --brief` prints the same one-line status on demand. Use full
   `collect` for details and review evidence. `--stall-minutes N` overrides the 30-minute
   inactivity threshold. Report the stop reason, model, effort and any measured token totals or
-  review retries. On `hooks_broken` or `plugin_drift`, see `references/codex-readiness.md`.
+  review retries. On `hooks_broken`, see `references/codex-readiness.md`.
 - For phase durations, final head and merge confirmation, see [Phase timing](references/phase-timing.md).
 - If a child stalls, use `dispatch.py peek <receipt> --since-last` for new rows, or omit the flag for the full tail.
 - After merging and cleaning the wave, including its [retrospect](references/retrospect.md), tell the user that `/clear` starts the next from empty context.
@@ -229,7 +226,7 @@ A finished terminal closes without a final result. For an unreadable result, con
 For a live child, use `--force` only with authorization to close it irrespective of its status.
 
 After close returns `"closed": true`, save any result or receipt details you still need. Once every child of the
-wave is closed (and a pinned wave released), run the [wave retrospect](references/retrospect.md) before removing any receipt.
+wave is closed, run the [wave retrospect](references/retrospect.md) before removing any receipt.
 Use the exact `run.json` path printed by `launch`. Remove that file, `run.lock`, `result.json`,
 `timing.json`, `timing.lock`, and any identified temporary writes. Remove the directory if empty,
 or report its path if files remain. If close fails, keep the receipt files for diagnosis.
