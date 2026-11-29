@@ -38,7 +38,8 @@ pre-merge report.
 After the primary review returns, run `claude-review.sh <base> --comments` as a separate read-only
 pass using the same data-sharing policy as Step 2 and a foreground timeout at most 600 seconds.
 The launcher skips the Claude call only for a nonempty committed diff confined to regular,
-non-executable `*.md` files. It emits `{"comments_review":"skipped","reason":"prose-only committed diff"}`.
+non-executable `*.md` files that Git classifies as text. Stdout remains a findings array.
+For a skip, stderr carries `{"comments_review":"skipped","reason":"prose-only committed diff"}`.
 Record that reason in the advisory review summary and PR verification, when applicable, and
 omit the inline pass for this result. It does not count toward the required reviewer slots.
 If Claude is excluded, unavailable, times out or returns a sentinel, record the reason and apply

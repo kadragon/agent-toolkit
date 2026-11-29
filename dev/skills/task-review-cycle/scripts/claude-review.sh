@@ -26,7 +26,7 @@
 #   command stays with the orchestrator, both because --permission-mode plan
 #   forbids it here and because that half is already the orchestrator's job.
 # Usage (advisory): claude-review.sh <base_branch> --comments
-# Output: findings array, or a comments_review status object for an advisory skip.
+# Output: JSON findings array on stdout. Advisory skip status goes to stderr.
 
 set -euo pipefail
 
@@ -37,27 +37,34 @@ CONTRACT="${3:-}"
 
 prose_only_diff() {
   local base_commit
+  local text_stat=$'^[0-9]+\t[0-9]+\t'
   base_commit=$(git rev-parse --verify --end-of-options "$BASE_BRANCH^{commit}" 2>/dev/null) || return 1
-  git diff --raw -z --no-renames --no-relative --ignore-submodules=none \
+  git diff --raw --numstat -z --no-renames --no-relative --ignore-submodules=none \
+    --no-ext-diff --no-textconv \
     "$base_commit...HEAD" -- 2>/dev/null | (
-    seen=false
+    seen_text=false
     while IFS= read -r -d '' entry; do
-      IFS= read -r -d '' path || exit 1
       case "$entry" in
-        ':100644 100644 '*' M' | ':000000 100644 '*' A' | ':100644 000000 '*' D') ;;
-        *) exit 1 ;;
-      esac
-      case "$path" in
-        *.md) seen=true ;;
-        *) exit 1 ;;
+        ':100644 100644 '*' M' | ':000000 100644 '*' A' | ':100644 000000 '*' D')
+          IFS= read -r -d '' path || exit 1
+          case "$path" in
+            *.md) ;;
+            *) exit 1 ;;
+          esac
+          ;;
+        *)
+          [[ "$entry" =~ $text_stat ]] || exit 1
+          seen_text=true
+          ;;
       esac
     done
-    [ "$seen" = true ] && [ -z "$entry" ]
+    [ "$seen_text" = true ] && [ -z "$entry" ]
   )
 }
 
 if [ "$EFFORT" = --comments ] && prose_only_diff; then
-  printf '%s\n' '{"comments_review":"skipped","reason":"prose-only committed diff"}'
+  printf '%s\n' '{"comments_review":"skipped","reason":"prose-only committed diff"}' >&2
+  printf '[]\n'
   exit 0
 fi
 

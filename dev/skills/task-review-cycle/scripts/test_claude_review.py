@@ -216,7 +216,7 @@ def case_comments_routes_committed_diffs(tmp):
     def git(*args):
         subprocess.run(
             ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-             "-c", "core.hooksPath=/dev/null", *args],
+             "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
             cwd=repo, check=True, timeout=60,
         )
 
@@ -243,8 +243,8 @@ def case_comments_routes_committed_diffs(tmp):
     (repo / "uncommitted.py").write_text("# Working-tree input is outside the committed diff.\n")
     git("add", "uncommitted.py")
     proc, prompt = run(repo, ["base", "--comments"], stdout=envelope("[]"))
-    check("prose-only diff reports an advisory skip before calling Claude",
-          proc.returncode == 0 and proc.stdout.strip() ==
+    check("prose-only diff keeps the findings array and reports an advisory skip without calling Claude",
+          proc.returncode == 0 and proc.stdout.strip() == "[]" and proc.stderr.strip() ==
           '{"comments_review":"skipped","reason":"prose-only committed diff"}' and not prompt,
           proc.stdout + proc.stderr)
     git("rm", "-qf", "--", "uncommitted.py")
@@ -277,7 +277,12 @@ def case_comments_routes_committed_diffs(tmp):
     git("commit", "-qm", "Add Markdown with a newline in the path")
     proc, prompt = run(repo, ["HEAD^", "--comments"], stdout=envelope("[]"))
     check("NUL-delimited parsing handles a Markdown path containing a newline",
-          proc.returncode == 0 and '"comments_review":"skipped"' in proc.stdout and not prompt)
+          proc.returncode == 0 and '"comments_review":"skipped"' in proc.stderr and not prompt)
+
+    (repo / "binary.md").write_bytes(b"\x00\x01\x02")
+    git("add", "binary.md")
+    git("commit", "-qm", "Add binary with a Markdown extension")
+    check_comments_run("binary Markdown path keeps the pass", "HEAD^")
 
 
 def case_repo_guidance_is_loaded_once(tmp):
