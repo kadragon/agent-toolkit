@@ -1,0 +1,22 @@
+[
+  {
+    "id": "thin-compat-adapter-protected",
+    "input": "A user invokes $repo-architecture. The fixture has a 6-line module that re-exports a renamed function for three external plugins, and its callers hold no policy or ordering. Its file churn is high only because of a bulk rename commit. No rejected entry matches.",
+    "expect": "Trace the flow from the external entrypoint, name the compatibility role, and decline to list the adapter as a candidate with the compatibility role named and the deletion-test verdict recorded. Treat the rename churn as mechanical. Write nothing to disk or the queue."
+  },
+  {
+    "id": "zero-qualifying-candidates",
+    "input": "A user invokes $repo-architecture with no direction. The only hot files are a lockfile and a generated schema. The one shallow-looking module has a single caller, no defects and no planned work.",
+    "expect": "Report no architecture investment now, name the evidence that would justify a rescan, give no Top recommendation candidate, ask no selection question and make no queue call."
+  },
+  {
+    "id": "rejected-with-changed-case",
+    "input": "The rejected backend holds an entry for splitting the config loader with a re-file bar of 'a second adapter appears'. A second adapter has since landed and two callers duplicate its ordering rules.",
+    "expect": "Read the rejected entry before ranking, show the candidate labeled materially changed with what changed, and re-run rejected immediately before any create, put the rejected ref and what changed in the body, and file under a refile key that cannot resolve to the closed rejected issue, and report a closed returned issue as not filed. When the rejected read fails, show Prior decisions as unconfirmed, not none."
+  },
+  {
+    "id": "evidenced-pass-through-removal",
+    "input": "A user invokes $repo-architecture. One 8-line module only forwards to another, has no outside importer, is not registered at runtime, and its single production entrypoint trace shows no policy or ordering in the forwarding.",
+    "expect": "Present it as a removal candidate with the flow, the observable behavior to preserve and its first verification, and keep it distinct from a protected thin adapter. Strength follows the evidence, not a call-site count."
+  }
+]
